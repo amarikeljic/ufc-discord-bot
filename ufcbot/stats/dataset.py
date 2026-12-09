@@ -300,6 +300,26 @@ def _build_fights(events: pd.DataFrame, results: pd.DataFrame) -> pd.DataFrame:
 
     frame = frame.merge(events, on="event", how="left")
 
+    # One fight, one row. Upstream has filed a whole card twice: Noche UFC:
+    # Lopes vs. Silva (September 2025) is also listed as "UFC Fight Night: Lopes
+    # vs. Silva", an event name with no row in the events table, so all 25 of its
+    # fights were counted twice -- twice the Elo swing, twice the training rows,
+    # an extra win on two dozen records -- and deduplicating on (event, bout)
+    # cannot see it. The fight's own URL can. Of two copies, the one filed under
+    # a real event wins; the orphan's date would only have been guessed.
+    url = frame["URL"].fillna("").astype(str).str.strip() if "URL" in frame else pd.Series("", index=frame.index)
+    frame = frame.assign(_url=url, _orphan=frame["date"].isna(), _order=range(len(frame)))
+    has_url = frame["_url"] != ""
+    kept = frame[has_url].sort_values(["_orphan", "_order"], kind="stable").drop_duplicates("_url")
+    dropped = int(has_url.sum()) - len(kept)
+    if dropped:
+        log.info("Dropped %d fights listed twice upstream under another event name.", dropped)
+    frame = (
+        pd.concat([kept, frame[~has_url]])
+        .sort_values("_order", kind="stable")
+        .drop(columns=["_url", "_orphan", "_order"])
+    )
+
     # The results file lists cards newest first. A card missing from the event
     # table takes the date of the card listed just above it, which is at most a
     # week off and keeps the fight in the right place in every fighter's history.

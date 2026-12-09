@@ -30,7 +30,7 @@ def results(*rows) -> pd.DataFrame:
             "EVENT": event, "BOUT": bout, "OUTCOME": "W/L", "WEIGHTCLASS": "Lightweight",
             "METHOD": "Decision - Unanimous", "ROUND": 3, "TIME": "5:00",
             "TIME FORMAT": "3 Rnd (5-5-5)", "REFEREE": "Herb Dean", "DETAILS": "",
-            "URL": "http://example/x",
+            "URL": f"http://example/{event}/{bout}",
         }
         for event, bout in rows
     ])
@@ -130,3 +130,44 @@ def test_nobody_is_reported_when_every_fighter_has_a_page():
     )
 
     assert _orphan_names(frame, _build_fighters(tott("Arnold Allen", "Aaron Pico"))) == []
+
+
+# -- a card filed twice ---------------------------------------------------------
+
+
+def test_a_card_filed_under_two_event_names_counts_once():
+    """Upstream listed Noche UFC: Lopes vs. Silva a second time under a name with
+    no event row. The fight URL is the same, so it is one fight."""
+    copies = results(
+        ("Noche UFC: Lopes vs. Silva", "Diego Lopes vs. Jean Silva"),
+        ("UFC Fight Night: Lopes vs. Silva", "Diego Lopes vs. Jean Silva"),
+    )
+    copies["URL"] = "http://ufcstats.com/fight-details/de1a3734be6"
+
+    frame = _build_fights(events(("Noche UFC: Lopes vs. Silva", "September 13, 2025")), copies)
+
+    assert len(frame) == 1
+    # The copy with a real event, and so a real date, is the one kept.
+    assert frame.iloc[0]["event"] == "Noche UFC: Lopes vs. Silva"
+    assert str(frame.iloc[0]["date"].date()) == "2025-09-13"
+
+
+def test_the_orphan_copy_loses_even_when_it_is_listed_first():
+    copies = results(
+        ("UFC Fight Night: Lopes vs. Silva", "Diego Lopes vs. Jean Silva"),
+        ("Noche UFC: Lopes vs. Silva", "Diego Lopes vs. Jean Silva"),
+    )
+    copies["URL"] = "http://ufcstats.com/fight-details/de1a3734be6"
+
+    frame = _build_fights(events(("Noche UFC: Lopes vs. Silva", "September 13, 2025")), copies)
+
+    assert list(frame["event"]) == ["Noche UFC: Lopes vs. Silva"]
+
+
+def test_fights_without_a_url_are_never_merged():
+    rows = results(("UFC 1", "A A vs. B B"), ("UFC 1", "C C vs. D D"))
+    rows["URL"] = ""
+
+    frame = _build_fights(events(("UFC 1", "November 12, 1993")), rows)
+
+    assert len(frame) == 2
