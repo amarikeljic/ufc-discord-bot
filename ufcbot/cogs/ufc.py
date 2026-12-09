@@ -24,6 +24,7 @@ from ..embeds import (
     predictions_embed,
     stamp,
 )
+from ..embeds.breakdown import breakdown_embeds
 from ..embeds.common import plural
 from ..features.sync import MissingPermissions
 from ..models import Event
@@ -238,6 +239,72 @@ class UFCCog(commands.Cog):
     @predict.autocomplete("fighter_a")
     @predict.autocomplete("fighter_b")
     async def predict_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return self._fighter_choices(current)
+
+    @ufc.command(name="breakdown", description="A written breakdown of a matchup: styles, numbers and how it goes")
+    @app_commands.describe(
+        fighter_a="First fighter",
+        fighter_b="Second fighter",
+        rounds="Scheduled rounds (3 or 5)",
+        division="The division it is fought at, if either fighter is changing weight",
+    )
+    @app_commands.choices(
+        rounds=[app_commands.Choice(name="3", value=3), app_commands.Choice(name="5", value=5)],
+        division=[
+            app_commands.Choice(name=name.title(), value=name)
+            for name in (
+                "flyweight", "bantamweight", "featherweight", "lightweight", "welterweight",
+                "middleweight", "light heavyweight", "heavyweight", "women's strawweight",
+                "women's flyweight", "women's bantamweight",
+            )
+        ],
+    )
+    async def breakdown(
+        self,
+        interaction: discord.Interaction,
+        fighter_a: str,
+        fighter_b: str,
+        rounds: app_commands.Choice[int] | None = None,
+        division: app_commands.Choice[str] | None = None,
+    ) -> None:
+        service = self.bot.breakdowns
+        if not self.bot.stats.ready:
+            await interaction.response.send_message(self._model_unavailable(), ephemeral=True)
+            return
+        career_a = self.bot.stats.career(fighter_a)
+        career_b = self.bot.stats.career(fighter_b)
+        if career_a is None:
+            await interaction.response.send_message(self._not_found("fighter", fighter_a), ephemeral=True)
+            return
+        if career_b is None:
+            await interaction.response.send_message(self._not_found("fighter", fighter_b), ephemeral=True)
+            return
+        if career_a.name == career_b.name:
+            await interaction.response.send_message("Pick two different fighters.", ephemeral=True)
+            return
+
+        await interaction.response.defer(thinking=True)
+        try:
+            # A saved breakdown is checked against today's data on the way out;
+            # a new one is built and saved. Either takes about a second.
+            result = await service.breakdown(
+                career_a.name,
+                career_b.name,
+                scheduled_rounds=rounds.value if rounds else 3,
+                division=division.value if division else None,
+            )
+        except Exception as exc:
+            log.exception("Breakdown failed for %s vs %s", career_a.name, career_b.name)
+            await interaction.followup.send(f"The breakdown could not be built: {truncate(str(exc), 150)}")
+            return
+        for embeds in breakdown_embeds(result):
+            await interaction.followup.send(embeds=embeds)
+
+    @breakdown.autocomplete("fighter_a")
+    @breakdown.autocomplete("fighter_b")
+    async def breakdown_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         return self._fighter_choices(current)

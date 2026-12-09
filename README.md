@@ -61,6 +61,7 @@ have done.
 | `/ufc fighter <name>` | Fighter profile, career stats and fight history |
 | `/ufc predict <a> <b> [rounds] [title]` | Head-to-head prediction |
 | `/ufc predictions [event]` | Picks for every fight on a card |
+| `/ufc breakdown <a> <b> [rounds] [division]` | A written breakdown: styles, the numbers that matter, how it goes |
 | `/ufc pickem stats [member]` | Points, rank, win rate and card history |
 | `/ufc pickem picks <event>` | Everyone's picks for one card, fight by fight |
 | `/ufc server` | Latency, uptime, memory and how current the data is |
@@ -1141,6 +1142,51 @@ to a round, and a channel of one-line alerts buries the round stats and the resu
 Fights are fought one at a time, so the poll only asks about the fight under way, the
 next couple, and any that have finished without their result being posted. On a
 twelve-fight card that is about three requests every fifteen seconds instead of twelve.
+
+### Fight breakdowns
+
+`/ufc breakdown` builds a short analysis of a matchup: the case for each fighter with the
+numbers behind it, how the underdog wins, a round-by-round projection, and a pick.
+
+Every sentence is written by the code in `ufcbot/breakdown/`; no language model is
+involved. An earlier version had a local model write the prose, and every mistake it made
+was a fact restated wrongly or a reason invented ("takes fewer hits" of the fighter who
+takes more, "lost by KO" of a decision). So the analysis and the words are both code:
+
+* `record.py` reads both fighters' UFC fights round by round from the ufcstats CSVs, and
+  everyone's career totals for the roster percentiles.
+* `dossier.py` works out where each rate ranks among active fighters, and what happened
+  inside each recent fight, such as who was ahead before a finish.
+* `outline.py` looks for each collision between the two: takedowns against takedown
+  defence, knockout power against a record of being stopped, output against a record
+  of fading late, losses to fighters whose numbers look like this opponent's. Each one
+  found is a claim with evidence and a weight, and says only what the numbers show. Each
+  also carries a fixed sentence on what that kind of edge means, true whenever it is
+  found, and how often fighters holding it have won since 2023. The pick is the bot's
+  model's favourite, or the side with the weightier arguments when the model calls it a
+  coin flip.
+* `backtest.py` is where the weights and those win rates come from. It asks every UFC
+  fight since a date, each with both careers cut off the day before, which side the
+  arguments favour and who won, and how often each kind of argument backs the winner.
+  The weights were fitted on 2023-24 and checked on 2025 onward: the arguments pick about
+  62% of winners there. Kinds that backed the winner no more often than a coin flip
+  (power, leg kicks, late rounds) are still described but count for nothing towards the
+  pick.
+* `compose.py` lays the outline out in sections, and `check.py` audits the result
+  against the outline (no number it lacks, none beside the wrong fight, no argument left
+  out), as a guard against a bug in the layout.
+
+A breakdown takes about a second, and the same data always gives the same text. Each one
+is saved in `data/breakdowns/` under the two fighters (either order), the rounds and the
+division, with every sentence by key. The next time somebody asks for it, it is rebuilt
+from today's data before it is posted, and the file records which sentences moved,
+appeared or went, and whether a new result moved the pick. It is not checked again
+until one of the fighters has fought. Try one from the command line:
+
+```bash
+python -m ufcbot.breakdown "Fighter One" "Fighter Two" --rounds 5 --division lightweight
+python -m ufcbot.breakdown.backtest --since 2025-01-01
+```
 
 ### Card changes
 

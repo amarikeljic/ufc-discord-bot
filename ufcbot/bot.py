@@ -10,6 +10,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
+from .breakdown.service import BreakdownService
 from .config import Config
 from .embeds.images import MatchupImages
 from .features.cardwatch import CardWatch
@@ -91,6 +92,7 @@ class UFCBot(commands.Bot):
             ledger_provider=self.ledgers,
         )
         self.images = MatchupImages(self.http_client)
+        self.breakdowns = BreakdownService(Path(config.data_dir), stats=self.stats)
         # Pending board redraws, one per guild, replaced as each new pick lands.
         self._pickem_redraws: dict[int, asyncio.Task] = {}
         self.live = LiveCoverage(
