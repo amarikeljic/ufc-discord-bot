@@ -7,6 +7,12 @@ between the totals captured at the end of consecutive rounds.
 
 Order for each fight: "Up next" as they walk out, stats at the end of every
 round including the last, then the result once the decision has been read out.
+
+Each card gets a thread in the live channel, opened from a header post the
+first time the card has something to say. Walkouts and rounds go in the thread;
+results go in the thread and in the channel too, so the channel itself reads as
+the night's results and the thread as the whole of it. Where a thread cannot be
+made the card is covered in the channel, as it was before there were threads.
 """
 
 from __future__ import annotations
@@ -21,12 +27,13 @@ import discord
 
 from ..embeds import live_open_embed, live_result_embed, live_round_embed
 from ..embeds.images import IMAGE_NAME, MatchupImages
-from ..embeds.live import with_scorecards
+from ..embeds.live import live_thread_embed, with_scorecards
 from ..models import Bout, Event
 from ..sources.espn import UFCData
 from ..stats.service import FighterCareer
 from ..stats.techniques import method_from_espn, technique_from_espn
 from ..storage import Storage
+from ..util import truncate
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +60,11 @@ RESULT = "result"
 CARDS_PENDING = "cards:pending"
 CARDS_DONE = "cards"
 DECISIONS = ("dec_u", "dec_s", "draw")
+# A card's thread archives itself after a day without a post, so it is still
+# open for the scorecards edit and drops out of the thread list by Monday.
+THREAD_ARCHIVE_MINUTES = 1440
+# What ``live_threads`` stores for a card whose thread could not be made.
+NO_THREAD = 0
 
 STAT_SOURCES = {
     "sig_l": ("sigStrikesLanded",),
@@ -116,6 +128,9 @@ class LiveCoverage:
         # Optional: looks up a fighter's ufcstats.com career for the preview's tale of the tape.
         self.career_provider = career_provider
         self.clock = clock or (lambda: datetime.now(UTC))
+        # (live channel id, event id) -> the card's thread there, or None to
+        # post in the channel. Only cards being covered right now are kept.
+        self._threads: dict[tuple[int, str], discord.Thread | None] = {}
 
     async def active_events(self) -> list[Event]:
         now = self.clock()
@@ -133,7 +148,11 @@ class LiveCoverage:
         if not channels:
             return 0
         posted = 0
-        for summary in await self.active_events():
+        active = await self.active_events()
+        watching = {summary.id for summary in active}
+        for key in [key for key in self._threads if key[1] not in watching]:
+            del self._threads[key]
+        for summary in active:
             event = await self.data.get_event(summary.id, ttl=LIVE_TTL)
             if event is None:
                 continue
@@ -158,7 +177,7 @@ class LiveCoverage:
             for bout in bouts:
                 if CARDS_PENDING in posted_keys[bout.id] and CARDS_DONE not in posted_keys[bout.id]:
                     try:
-                        await self._add_scorecards(bout, channels)
+                        await self._add_scorecards(event, bout, channels)
                     except Exception:  # never worth the rest of the card
                         log.exception("Adding the scorecards failed for %s", bout.matchup)
         return posted
@@ -223,7 +242,7 @@ class LiveCoverage:
             image = await self._matchup(bout)
             if image:
                 embed.set_image(url=f"attachment://{IMAGE_NAME}")
-            await self._send(channels, embed=embed, image=image)
+            await self._send(await self._destinations(event, channels), embed=embed, image=image)
             await self._mark(bout, "open", done)
             posted += 1
 
@@ -252,7 +271,7 @@ class LiveCoverage:
             leader = a if edge > 0 else b if edge < 0 else None
             if leader and leader.headshot_url:
                 embed.set_thumbnail(url=leader.headshot_url)
-            await self._send(channels, embed=embed)
+            await self._send(await self._destinations(event, channels), embed=embed)
             await self._mark(bout, key, done)
             posted += 1
 
@@ -321,7 +340,7 @@ class LiveCoverage:
         image = await self._matchup(bout, winner_id=winner.id if winner else None)
         if image:
             embed.set_image(url=f"attachment://{IMAGE_NAME}")
-        sent = await self._send(channels, embed=embed, image=image)
+        sent = await self._send(await self._destinations(event, channels, result=True), embed=embed, image=image)
         await self.storage.mark_live_posted(bout.id, RESULT)
         if method in DECISIONS and not scorecards and sent:
             # Posted now rather than held for them; the same message is edited
@@ -334,7 +353,7 @@ class LiveCoverage:
             await self.storage.mark_live_posted(bout.id, CARDS_PENDING)
         return 1
 
-    async def _add_scorecards(self, bout: Bout, channels: list[discord.abc.Messageable]) -> None:
+    async def _add_scorecards(self, event: Event, bout: Bout, channels: list[discord.abc.Messageable]) -> None:
         """Edit a decision's result post once its scorecards are published.
 
         The embed is the one that was posted, with the cards put in above the
@@ -357,6 +376,10 @@ class LiveCoverage:
             return
         winner = bout.fighter(str(bout.winner_id)) if bout.winner_id else None
         by_id = {getattr(channel, "id", None): channel for channel in channels}
+        for channel in channels:
+            thread = await self._thread(event, channel, create=False)
+            if thread is not None:
+                by_id[thread.id] = thread
         for channel_id, message_id, posted, _posted_at in waiting:
             channel = by_id.get(channel_id)
             if channel is None:
@@ -377,6 +400,87 @@ class LiveCoverage:
             await self.storage.forget_live_message(bout.id, RESULT, channel_id)
         if not await self.storage.live_messages(bout.id, RESULT):
             await self.storage.mark_live_posted(bout.id, CARDS_DONE)
+
+    async def _destinations(
+        self, event: Event, channels: list[discord.abc.Messageable], *, result: bool = False
+    ) -> list[discord.abc.Messageable]:
+        """Where a post about ``event`` goes: each channel's thread for the card,
+        and the channel as well for a result. The channel alone where there is
+        no thread."""
+        destinations: list[discord.abc.Messageable] = []
+        for channel in channels:
+            thread = await self._thread(event, channel)
+            if thread is None:
+                destinations.append(channel)
+            elif result:
+                destinations.extend((channel, thread))
+            else:
+                destinations.append(thread)
+        return destinations
+
+    async def _thread(
+        self, event: Event, channel: discord.abc.Messageable, *, create: bool = True
+    ) -> discord.Thread | None:
+        """The card's thread in this channel, opened now if it has none and ``create`` is set."""
+        guild = getattr(channel, "guild", None)
+        if guild is None or not isinstance(channel, discord.TextChannel):
+            return None
+        key = (channel.id, event.id)
+        if key in self._threads:
+            return self._threads[key]
+
+        stored = await self.storage.live_thread(channel.id, event.id)
+        if stored == NO_THREAD:
+            self._threads[key] = None
+            return None
+        if stored is not None:
+            thread = guild.get_thread(stored)
+            if thread is None:
+                try:
+                    thread = await guild.fetch_channel(stored)
+                except discord.NotFound:
+                    # Deleted by someone; the card gets a new one below.
+                    await self.storage.forget_live_thread(channel.id, event.id)
+                    thread = None
+                except discord.HTTPException as exc:
+                    log.warning("Could not look up the live thread for %s: %r", event.name, exc)
+                    return None  # this post goes in the channel; the next one asks again
+            if isinstance(thread, discord.Thread):
+                self._threads[key] = thread
+                return thread
+        return await self._open_thread(event, channel) if create else None
+
+    async def _open_thread(self, event: Event, channel: discord.TextChannel) -> discord.Thread | None:
+        """Post the card's header in the channel and open its thread from it."""
+        permissions = channel.permissions_for(channel.guild.me)
+        if not (permissions.create_public_threads and permissions.send_messages_in_threads):
+            # Not remembered, so granting the permission mid-card starts using
+            # a thread from the next post.
+            return None
+        try:
+            header = await channel.send(embed=live_thread_embed(event))
+        except discord.HTTPException as exc:
+            log.warning("Could not post the live header for %s in %s: %r", event.name, channel.name, exc)
+            return None
+        try:
+            thread = await header.create_thread(
+                name=truncate(f"{event.name} · Live", 100), auto_archive_duration=THREAD_ARCHIVE_MINUTES
+            )
+        except discord.HTTPException as exc:
+            log.warning("Could not open a live thread for %s in %s: %r", event.name, channel.name, exc)
+            await self.storage.save_live_thread(channel.guild.id, channel.id, event.id, NO_THREAD)
+            self._threads[(channel.id, event.id)] = None
+            return None
+        await self.storage.save_live_thread(channel.guild.id, channel.id, event.id, thread.id)
+        self._threads[(channel.id, event.id)] = thread
+        log.info("Opened the live thread for %s in %s", event.name, channel.name)
+        return thread
+
+    def _lost_thread(self, thread: discord.Thread) -> None:
+        """Stop using a thread Discord no longer lets the bot post in."""
+        for key, known in list(self._threads.items()):
+            if known is thread:
+                self._threads[key] = None
 
     async def _ended_in_round(self, bout: Bout, round_number: int, final_round: int, over: dict | None) -> bool:
         """Whether the fight was finished inside this round rather than going the distance.
@@ -433,17 +537,23 @@ class LiveCoverage:
             return {record.athlete_a: record.odds_a, record.athlete_b: record.odds_b}, None
         return dict(bout.odds), bout.odds_provider
 
-    @staticmethod
     async def _send(
+        self,
         channels: list[discord.abc.Messageable],
         *,
         content: str | None = None,
         embed: discord.Embed | None = None,
         image: bytes | None = None,
     ) -> list[discord.Message]:
-        """Post to every live channel. Returns the messages that went out."""
+        """Post to every destination. Returns the messages that went out.
+
+        A thread that has been deleted or locked under the bot hands its post to
+        the channel it was in, unless that channel is getting the post anyway,
+        and the rest of the card goes to the channel."""
         sent: list[discord.Message] = []
-        for channel in channels:
+        queue = list(channels)
+        while queue:
+            channel = queue.pop(0)
             kwargs: dict = {}
             if content:
                 kwargs["content"] = content
@@ -454,6 +564,14 @@ class LiveCoverage:
                 kwargs["file"] = discord.File(io.BytesIO(image), filename=IMAGE_NAME)
             try:
                 sent.append(await channel.send(**kwargs))
+            except (discord.NotFound, discord.Forbidden) as exc:
+                if not isinstance(channel, discord.Thread):
+                    log.warning("Live post failed in %s: %r", getattr(channel, "name", channel), exc)
+                    continue
+                log.warning("Live thread %s refused a post (%r); using its channel", channel.name, exc)
+                self._lost_thread(channel)
+                if channel.parent is not None and channel.parent not in channels:
+                    queue.insert(0, channel.parent)
             except discord.HTTPException as exc:
                 log.warning("Live post failed in %s: %r", getattr(channel, "name", channel), exc)
         return sent

@@ -1,7 +1,7 @@
 """Score the winner model by rolling origin, and choose its Elo K while doing it.
 
-Run with:  python evaluate.py
-           python evaluate.py --from 2016 --block 10
+Run with:  python -m ufcbot.tools.evaluate
+           python -m ufcbot.tools.evaluate --from 2016 --block 10
 
 A single held-out tail could not settle the questions being asked of it: 117
 events gave a 95% interval of about +/-0.005 nats, and the candidates being

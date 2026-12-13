@@ -1,0 +1,7 @@
+# What CI checks on every deploy: real errors (undefined or unused names, syntax)
+# and import order. Style beyond that is left to whoever is writing.
+line-length = 120
+target-version = "py313"
+
+[lint]
+select = ["F", "E9", "I"]

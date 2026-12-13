@@ -54,6 +54,11 @@ class MatchupImages:
         # url -> (last read, image), oldest read first.
         self._cache: OrderedDict[str, tuple[float, bytes | None]] = OrderedDict()
 
+    @property
+    def held_bytes(self) -> int:
+        """Bytes of headshots held in memory."""
+        return self._held
+
     async def headshot(self, url: str | None) -> bytes | None:
         if not url:
             return None

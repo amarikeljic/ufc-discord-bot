@@ -1,46 +1,35 @@
-"""Breakdowns for the bot: each matchup saved, then checked when asked for again.
+"""Breakdowns for the bot, built fresh on every request.
 
-A breakdown is built entirely by the code (``compose.py``), so it takes about a
-second and the same data always gives the same text. Each one is still saved,
-under the pair of fighters (either order), the rounds and the division, so a
-matchup has one breakdown with a history rather than a new one per request.
+A breakdown is built entirely by the code (``compose.py``) in about a second,
+and the same data always gives the same text, so nothing is saved: a request
+gets the breakdown as today's data writes it.
 
-A later request for the same fight checks the saved one against today's data
-before it is posted: the breakdown is rebuilt, and every sentence compared by
-key with the saved version, so the file records exactly which facts moved,
-appeared or went -- and, if a new result moved the pick, that it did. It is not
-checked again until either fighter has fought.
+Once the two have fought, a request gets the breakdown as it stood before
+their latest fight instead, with a section on how it went (``result.py``) --
+until a rematch is on a card the bot follows, when it is a fresh breakdown of
+the fight to come again. Nothing needs keeping for that either. The data as it stood
+the day before is the data with every later fight left out
+(``Records.as_of``), and the one input that cannot be rebuilt, the model's
+pick, the bot already keeps: every fight on every card it follows has its
+prediction stored until the card starts and frozen from then on, for grading.
+That frozen pick is the one the breakdown is rebuilt with, so the section
+grades the breakdown the card was fought under, not one the model would write
+now that it has seen the result.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import re
 import time
-from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from . import check, compose, dossier, outline, record
+from . import result as aftermath
 
 log = logging.getLogger(__name__)
-
-CACHE_DIR = "breakdowns"
-
-
-@dataclass(slots=True)
-class Review:
-    at: str
-    issues: list[str]
-    """What changed since the saved version; empty when nothing did."""
-    changed: bool
-    remaining: list[str] = field(default_factory=list)
-    """What the audit still finds in the new text (it should find nothing)."""
-    rewritten: bool = False
-    """The pick itself moved with new results."""
-
 
 @dataclass(slots=True)
 class Breakdown:
@@ -53,72 +42,62 @@ class Breakdown:
     division: str | None = None
     pick: str = ""
     outline: str = ""
-    """The outline it was built from, or last checked against."""
+    """The outline it was built from."""
     data_through: str | None = None
-    """Newest fight in the data it was built from, or last checked against."""
+    """Newest fight in the data it was built from."""
     issues: list[str] = field(default_factory=list)
-    """What the audit found when it was first built."""
-    reviews: list[Review] = field(default_factory=list)
-    facts: dict[str, str] = field(default_factory=dict)
-    """Every sentence by key, for the next check to compare against."""
-    cached: bool = False
-
-    @property
-    def reviewed(self) -> bool:
-        return bool(self.reviews)
-
-    @property
-    def last_review(self) -> Review | None:
-        return self.reviews[-1] if self.reviews else None
+    """What the audit found (it should find nothing)."""
+    fought_on: str | None = None
+    """For a breakdown of a fight already fought: its date."""
+    model_pick_kept: bool = False
+    """Whether that breakdown was rebuilt with the model's pick as it was stored before the card."""
 
 
 @dataclass(slots=True)
 class Plan:
-    """A freshly built outline and what the audit needs alongside it."""
-
     text: str
     outline: outline.Outline
     names: list[str]
+    decision_chance: float | None = None
 
 
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+def oriented(stored, a: str, b: str, resolve=None):
+    """A stored pick (``records.PredictionRecord``) as a ``Prediction`` from ``a``'s corner,
+    or None if it is not about these two."""
+    from ..stats.prediction import Prediction
+
+    def name(n: str) -> str:
+        return record.key((resolve(n) if resolve else None) or n)
+
+    corners = (name(stored.name_a), name(stored.name_b))
+    if set(corners) != {record.key(a), record.key(b)}:
+        return None
+    detail = dict(stored.detail)
+    detail.setdefault("prob_a", stored.prob_a)
+    prediction = Prediction.from_dict(stored.name_a, stored.name_b, detail)
+    if corners[0] == record.key(a):
+        return prediction
+    return Prediction(
+        fighter_a=prediction.fighter_b,
+        fighter_b=prediction.fighter_a,
+        prob_a=1 - prediction.prob_a,
+        draw=prediction.draw,
+        methods_a=prediction.methods_b,
+        methods_b=prediction.methods_a,
+        techniques_a=prediction.techniques_b,
+        techniques_b=prediction.techniques_a,
+    )
 
 
 class BreakdownService:
-    def __init__(self, data_dir: Path, *, stats=None) -> None:
+    def __init__(self, data_dir: Path, *, stats=None, storage=None) -> None:
         self.data_dir = data_dir
-        self.cache_dir = data_dir / CACHE_DIR
         self.stats = stats
-        self._lock = asyncio.Lock()
-        """One build or check at a time, so the same matchup is never made twice at once."""
+        self.storage = storage
 
     def _newest(self) -> str | None:
         newest = self.stats._newest() if self.stats is not None else None
         return newest.isoformat() if isinstance(newest, date) else None
-
-    def path_for(self, a: str, b: str, *, scheduled_rounds: int = 3, division: str | None = None) -> Path:
-        """One file per matchup: the pair in either order, the rounds, the division."""
-        first, second = sorted((record.key(a), record.key(b)))
-        name = f"{_slug(first)}__{_slug(second)}__{scheduled_rounds}r"
-        if division:
-            name += f"__{_slug(division)}"
-        return self.cache_dir / f"{name}.json"
-
-    def _path_of(self, saved: Breakdown) -> Path:
-        return self.path_for(saved.fighter_a, saved.fighter_b, scheduled_rounds=saved.rounds, division=saved.division)
-
-    def saved(self, a: str, b: str, *, scheduled_rounds: int = 3, division: str | None = None) -> Breakdown | None:
-        return self._read(self.path_for(a, b, scheduled_rounds=scheduled_rounds, division=division))
-
-    def needs_review(self, saved: Breakdown) -> bool:
-        """Never checked, or checked against data older than what is here now."""
-        if not saved.reviewed:
-            return True
-        newest = self._newest()
-        return newest is not None and saved.data_through != newest
-
-    # -- building ------------------------------------------------------------
 
     async def breakdown(
         self,
@@ -129,105 +108,105 @@ class BreakdownService:
         division: str | None = None,
         title_fight: bool = False,
     ) -> Breakdown:
-        """The breakdown for a matchup: the saved one, checked if the data has moved, or a new one."""
-        path = self.path_for(fighter_a, fighter_b, scheduled_rounds=scheduled_rounds, division=division)
-        async with self._lock:
-            existing = await asyncio.to_thread(self._read, path)
-            if existing is not None:
-                if self.needs_review(existing):
-                    return await asyncio.to_thread(self._review, path, existing, title_fight)
-                return existing
-            result = await asyncio.to_thread(
-                self._build, fighter_a, fighter_b, scheduled_rounds, division, title_fight
-            )
-            await asyncio.to_thread(self._save, path, result)
-            return result
+        """Today's breakdown of the matchup, or, if they have fought and no rematch is booked,
+        the one from before their latest fight with the result."""
+        records = await asyncio.to_thread(record.load, self.data_dir, [fighter_a, fighter_b])
+        fight = aftermath.find(records, fighter_a, fighter_b)
+        if fight is not None and not await self._rematch_booked(fighter_a, fighter_b, fight.on):
+            stored = await self._stored_pick(fighter_a, fighter_b, fight.on)
+            return await asyncio.to_thread(self._after, fighter_a, fighter_b, division, fight, records, stored)
+        return await asyncio.to_thread(
+            self._build, fighter_a, fighter_b, scheduled_rounds, division, title_fight, records
+        )
 
-    async def review(self, saved: Breakdown, *, title_fight: bool = False) -> Breakdown:
-        """Check a saved breakdown against today's data, if it has not been already."""
-        path = self._path_of(saved)
-        async with self._lock:
-            current = await asyncio.to_thread(self._read, path) or saved
-            if not self.needs_review(current):
-                return current
-            return await asyncio.to_thread(self._review, path, current, title_fight)
+    # -- before the fight ----------------------------------------------------
 
-    def _build(self, a: str, b: str, rounds: int, division: str | None, title_fight: bool) -> Breakdown:
+    def _build(self, a, b, rounds, division, title_fight, records) -> Breakdown:
         started = time.monotonic()
-        plan = self._plan(a, b, rounds, division, title_fight)
-        composed = compose.write(plan.outline, scheduled_rounds=rounds, division=division)
-        issues = check.audit(composed.text, plan.text, plan.outline, plan.names)
-        if issues:
-            log.warning("Breakdown of %s vs %s fails its own audit: %s", a, b, "; ".join(issues))
-        return Breakdown(
-            fighter_a=a,
-            fighter_b=b,
-            text=composed.text,
-            written_at=datetime.now(UTC),
-            seconds=time.monotonic() - started,
-            rounds=rounds,
-            division=division,
-            pick=plan.outline.pick,
-            outline=plan.text,
-            data_through=self._newest(),
-            issues=issues,
-            facts=composed.facts,
-        )
-
-    def _review(self, path: Path, current: Breakdown, title_fight: bool) -> Breakdown:
-        plan = self._plan(current.fighter_a, current.fighter_b, current.rounds, current.division, title_fight)
-        composed = compose.refresh(current.facts, plan.outline, scheduled_rounds=current.rounds, division=current.division)
-        changes = list(composed.changes)
-        moved = plan.outline.pick != current.pick
-        if moved:
-            changes.insert(0, f"New results moved the pick from {current.pick} to {plan.outline.pick}.")
-        remaining = check.audit(composed.text, plan.text, plan.outline, plan.names)
-        log.info("Checked %s vs %s: %d changes", current.fighter_a, current.fighter_b, len(changes))
-        current.reviews.append(
-            Review(at=datetime.now(UTC).isoformat(), issues=changes, changed=bool(changes), remaining=remaining, rewritten=moved)
-        )
-        current.text, current.facts, current.pick = composed.text, composed.facts, plan.outline.pick
-        current.outline, current.data_through = plan.text, self._newest()
-        self._save(path, current)
-        current.cached = True
-        return current
-
-    def _plan(self, a, b, rounds, division, title_fight) -> Plan:
-        records = record.load(self.data_dir, [a, b])
         prediction = evaluation = None
         if self.stats is not None:
             prediction = self.stats.predict(a, b, title_fight=title_fight, scheduled_rounds=rounds)
-            model = getattr(self.stats, "model", None)
-            evaluation = getattr(model, "evaluation", None)
-        matchup = dossier.build(a, b, records, scheduled_rounds=rounds, division=division, prediction=prediction)
+            evaluation = getattr(getattr(self.stats, "model", None), "evaluation", None)
+        plan = self._plan(a, b, rounds, division, records, prediction, evaluation)
+        composed = compose.write(plan.outline, scheduled_rounds=rounds, division=division)
+        newest = records.newest_event.isoformat() if records.newest_event else None
+        return Breakdown(
+            fighter_a=a, fighter_b=b, text=composed.text, written_at=datetime.now(UTC),
+            seconds=time.monotonic() - started, rounds=rounds, division=division, pick=plan.outline.pick,
+            outline=plan.text, data_through=self._newest() or newest, issues=self._audit(a, b, composed.text, plan),
+        )
+
+    # -- after it ------------------------------------------------------------
+
+    async def _rematch_booked(self, a: str, b: str, last: date | None) -> bool:
+        """Whether the two are on a card the bot follows, after their latest fight."""
+        if self.storage is None or last is None:
+            return False
+        resolve = getattr(self.stats, "resolve", None)
+        # Ungraded and still ahead: a card that came and went without a result
+        # on record is not a booking.
+        soon = datetime.now(UTC) - timedelta(days=1)
+        try:
+            for event_id in await self.storage.events_with_ungraded_predictions():
+                for row in await self.storage.predictions_for_event(event_id):
+                    if row.graded_at is not None or row.event_start < soon or row.event_start.date() <= last:
+                        continue
+                    if oriented(row, a, b, resolve) is not None:
+                        return True
+        except Exception:
+            log.exception("Could not look for a booked rematch of %s vs %s", a, b)
+        return False
+
+    async def _stored_pick(self, a: str, b: str, on: date | None):
+        """The model's pick for this fight as the bot stored it before the card, if it followed that card."""
+        if self.storage is None or on is None:
+            return None
+        try:
+            rows = await self.storage.graded_predictions(on - timedelta(days=2))
+        except Exception:
+            log.exception("Could not read the stored picks for %s vs %s", a, b)
+            return None
+        resolve = getattr(self.stats, "resolve", None)
+        for row in rows:
+            if abs((row.event_start.date() - on).days) > 2:
+                continue
+            prediction = oriented(row, a, b, resolve)
+            if prediction is not None:
+                return prediction
+        return None
+
+    def _after(self, a, b, division, fight: record.Fight, records: record.Records, prediction) -> Breakdown:
+        started = time.monotonic()
+        rounds = fight.scheduled_rounds or 3
+        before = records.as_of(fight.on)
+        before.newest_event = fight.on - timedelta(days=1)
+        plan = self._plan(a, b, rounds, division, before, prediction, None, today=fight.on)
+        composed = compose.write(plan.outline, scheduled_rounds=rounds, division=division)
+        called = aftermath.Called.from_outline(plan.outline, plan.decision_chance)
+        section = aftermath.write(called, fight, records, a, b)
+        return Breakdown(
+            fighter_a=a, fighter_b=b, text=f"{composed.text}\n\n{section}", written_at=datetime.now(UTC),
+            seconds=time.monotonic() - started, rounds=rounds, division=division, pick=plan.outline.pick,
+            outline=plan.text, data_through=before.newest_event.isoformat(),
+            issues=self._audit(a, b, composed.text, plan),
+            fought_on=fight.on.isoformat(), model_pick_kept=prediction is not None,
+        )
+
+    # -- shared --------------------------------------------------------------
+
+    def _plan(self, a, b, rounds, division, records, prediction, evaluation, today=None) -> Plan:
+        matchup = dossier.build(
+            a, b, records, scheduled_rounds=rounds, division=division, prediction=prediction, today=today
+        )
         plan = outline.build(matchup, records, prediction, evaluation)
         names = {f.opponent for k in (matchup.a.key, matchup.b.key) for f in records.fights.get(k, [])}
         names |= {matchup.a.name, matchup.b.name}
-        return Plan(outline.render(plan), plan, sorted(names))
+        chance = prediction.goes_to_judges if prediction is not None and prediction.has_methods else None
+        return Plan(outline.render(plan), plan, sorted(names), chance)
 
-    # -- the files -----------------------------------------------------------
-
-    def _read(self, path: Path) -> Breakdown | None:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        try:
-            reviews = [Review(**r) for r in payload.pop("reviews", [])]
-            payload["written_at"] = datetime.fromisoformat(payload["written_at"])
-            known = set(Breakdown.__dataclass_fields__) - {"cached", "reviews"}
-            result = Breakdown(**{k: v for k, v in payload.items() if k in known}, reviews=reviews)
-        except (KeyError, TypeError, ValueError):
-            log.warning("Ignoring unreadable saved breakdown %s", path.name)
-            return None
-        result.cached = True
-        return result
-
-    def _save(self, path: Path, result: Breakdown) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        payload = asdict(result)
-        payload.pop("cached", None)
-        payload["written_at"] = result.written_at.isoformat()
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(payload, indent=1), encoding="utf-8")
-        temporary.replace(path)
+    @staticmethod
+    def _audit(a: str, b: str, text: str, plan: Plan) -> list[str]:
+        issues = check.audit(text, plan.text, plan.outline, plan.names)
+        if issues:
+            log.warning("Breakdown of %s vs %s fails its own audit: %s", a, b, "; ".join(issues))
+        return issues

@@ -35,33 +35,22 @@ REPLACED = "replaced"
 STATE_LIFETIME = timedelta(days=21)
 
 
-def announcement_channel(guild: discord.Guild, settings: GuildSettings) -> discord.TextChannel | None:
-    """Where this server hears about the bot itself, rather than about fighting.
+def news_channel(guild: discord.Guild, settings: GuildSettings) -> discord.TextChannel | None:
+    """Where this server hears what changed: card changes, ratings moves, recaps, warnings.
 
-    The announcements channel if one is set, since that is where a server has
-    already said it wants to be told things, and the news channel otherwise so a
-    warning always lands somewhere rather than nowhere.
+    The news channel when one is set and the bot can post in it. Without one,
+    the live channel and then the schedule one, so nothing is lost on a server
+    that never set it: that is where all of this went before there was a news
+    channel to send it to.
     """
-    channel = guild.get_channel(settings.announce_channel_id or 0)
-    if isinstance(channel, discord.TextChannel):
+    for channel_id in (settings.news_channel_id, settings.live_channel_id, settings.schedule_channel_id):
+        channel = guild.get_channel(channel_id or 0)
+        if not isinstance(channel, discord.TextChannel):
+            continue
         permissions = channel.permissions_for(guild.me)
         if permissions.send_messages and permissions.embed_links:
             return channel
-    return news_channel(guild, settings)
-
-
-def news_channel(guild: discord.Guild, settings: GuildSettings) -> discord.TextChannel | None:
-    """Where this server hears about changes: the live channel, else the schedule one.
-
-    Shared with the ratings watcher, which announces the same kind of thing.
-    """
-    channel = guild.get_channel(settings.live_channel_id or 0) or guild.get_channel(
-        settings.schedule_channel_id or 0
-    )
-    if not isinstance(channel, discord.TextChannel):
-        return None
-    permissions = channel.permissions_for(guild.me)
-    return channel if permissions.send_messages and permissions.embed_links else None
+    return None
 
 
 @dataclass(slots=True)

@@ -1,9 +1,9 @@
 """The database as it is declared: every table, index and added column.
 
-Apart from ``storage.py`` nothing in the bot writes SQL, and this is the half
+Apart from the ``storage`` package nothing in the bot writes SQL, and this is the half
 of it that is read for a different reason than the queries are -- to see what
 is stored, or to add a column -- so it is kept where that can be done without
-scrolling past a thousand lines of query.
+scrolling past the queries.
 
 ``MIGRATIONS`` is how an existing database catches up: every column added after
 the first release is listed against its table and applied on connect. Columns
@@ -160,6 +160,19 @@ CREATE TABLE IF NOT EXISTS live_messages (
     PRIMARY KEY (bout_id, key, channel_id)
 );
 
+-- The thread live coverage of one card goes into, per live channel. A
+-- thread_id of 0 means the thread could not be made and the card is covered
+-- in the channel itself, so a failure is not retried with a new header post
+-- for every fight.
+CREATE TABLE IF NOT EXISTS live_threads (
+    guild_id      INTEGER NOT NULL,
+    channel_id    INTEGER NOT NULL,
+    espn_event_id TEXT    NOT NULL,
+    thread_id     INTEGER NOT NULL,
+    created_at    TEXT    NOT NULL,
+    PRIMARY KEY (channel_id, espn_event_id)
+);
+
 -- Cumulative fight stats captured at the end of each round, for per-round deltas.
 CREATE TABLE IF NOT EXISTS live_snapshots (
     bout_id    TEXT    NOT NULL,
@@ -208,6 +221,24 @@ CREATE INDEX IF NOT EXISTS idx_pickem_event ON pickem_picks (guild_id, espn_even
 CREATE INDEX IF NOT EXISTS idx_pickem_bout ON pickem_picks (bout_id);
 CREATE INDEX IF NOT EXISTS idx_pickem_ungraded
     ON pickem_picks (locks_at) WHERE graded_at IS NULL;
+
+-- A fight an admin voided in pick'em, and what every pick on it scored before,
+-- so the void can be undone exactly. One row per guild and fight while voided.
+CREATE TABLE IF NOT EXISTS pickem_voids (
+    guild_id   INTEGER NOT NULL,
+    bout_id    TEXT    NOT NULL,
+    voided_by  INTEGER NOT NULL,
+    voided_at  TEXT    NOT NULL,
+    prior_json TEXT    NOT NULL,
+    PRIMARY KEY (guild_id, bout_id)
+);
+
+-- A guild the bot was removed from, and when. Its data is kept for a grace
+-- period in case the removal was a mistake, then deleted.
+CREATE TABLE IF NOT EXISTS guild_departures (
+    guild_id INTEGER PRIMARY KEY,
+    left_at  TEXT    NOT NULL
+);
 
 -- Pick'em no longer posts results after each card.
 DROP TABLE IF EXISTS pickem_results_posted;

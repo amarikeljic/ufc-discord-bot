@@ -19,6 +19,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -292,20 +293,92 @@ def load(directory: Path, names: list[str], *, everyone: bool = False) -> Record
     """Read the fights of ``names`` in full, and career totals for everyone.
 
     ``everyone`` keeps every fighter's fights in full, for the backtest; the bot
-    never asks for it."""
-    wanted = {key(n) for n in names}
+    never asks for it.
 
+    Everything that does not depend on who was asked about -- the cards, the
+    results, every fighter's career totals and profile -- is read once per
+    version of the files and kept (a few megabytes). A request then reads only
+    the two fighters' rows from the round-by-round file, skipping the rest of it
+    without parsing, which is most of what a request used to spend its second
+    on. Holding every fight in full instead would cost about 75 MB for good."""
+    wanted = {key(n) for n in names}
+    if everyone:
+        base = _read_base(directory)
+        by_bout = _read_rounds(directory, None)
+        fights, _ = _build(base.bouts, by_bout, wanted, everyone=True)
+        profiles = base.profiles
+    else:
+        base = _cached_base(directory)
+        mine = {
+            bout_key: info
+            for bout_key, info in base.bouts.items()
+            if key(info["a"]) in wanted or key(info["b"]) in wanted
+        }
+        fights, _ = _build(mine, _read_rounds(directory, set(mine)), wanted, everyone=False)
+        profiles = {k: v for k, v in base.profiles.items() if k in wanted}
+    return Records(
+        fights=fights, profiles=profiles, rates=base.rates, newest_event=base.newest, pro=_espn(directory, wanted)
+    )
+
+
+@dataclass(slots=True)
+class _Base:
+    """What a breakdown needs that is the same whoever it is about."""
+
+    bouts: dict[tuple[str, str], dict]
+    rates: dict[str, Rates]
+    profiles: dict[str, Profile]
+    newest: date | None
+
+
+_BASE_LOCK = threading.Lock()
+_BASE: tuple[tuple, _Base] | None = None
+
+
+def _signature(directory: Path) -> tuple:
+    """Which version of the files is on disk: each one's size and modified time."""
+    parts = []
+    for name in (EVENTS, RESULTS, STATS, TOTT):
+        stat = (directory / name).stat()
+        parts.append((name, stat.st_size, stat.st_mtime_ns))
+    return (str(directory.resolve()), *parts)
+
+
+def _cached_base(directory: Path) -> _Base:
+    """The shared part, read again only when the files have changed.
+
+    Behind a lock because breakdowns run on worker threads, and two at once
+    after a refresh would otherwise both read the whole dataset."""
+    global _BASE
+    with _BASE_LOCK:
+        signature = _signature(directory)
+        if _BASE is None or _BASE[0] != signature:
+            _BASE = (signature, _read_base(directory))
+        return _BASE[1]
+
+
+def _read_base(directory: Path) -> _Base:
     dates: dict[str, date | None] = {}
     for row in _read(directory / EVENTS):
         dates[row["EVENT"]] = _date(row.get("DATE", ""), "%B %d, %Y")
+    bouts = _read_bouts(directory, dates)
+    _, rates = _build(bouts, _read_rounds(directory, None), set(), everyone=False)
+    return _Base(
+        bouts=bouts,
+        rates=rates,
+        profiles=_read_profiles(directory, None),
+        newest=max((d for d in dates.values() if d), default=None),
+    )
 
-    # (event, bout) -> fight facts from the results file, from fighter A's side.
-    #
-    # Deduplicated on the fight's own URL. Upstream has listed a whole card twice
-    # under two event names -- Noche UFC: Lopes vs. Silva in September 2025 is
-    # also filed as "UFC Fight Night: Lopes vs. Silva", a name with no event row
-    # -- and (event, bout) cannot see that. A breakdown that counts a fight
-    # twice says a man has "won twice" against someone he met once.
+
+def _read_bouts(directory: Path, dates: dict[str, date | None]) -> dict[tuple[str, str], dict]:
+    """(event, bout) -> fight facts from the results file, from fighter A's side.
+
+    Deduplicated on the fight's own URL. Upstream has listed a whole card twice
+    under two event names -- Noche UFC: Lopes vs. Silva in September 2025 is
+    also filed as "UFC Fight Night: Lopes vs. Silva", a name with no event row
+    -- and (event, bout) cannot see that. A breakdown that counts a fight
+    twice says a man has "won twice" against someone he met once."""
     bouts: dict[tuple[str, str], dict] = {}
     seen: dict[str, tuple[str, str]] = {}
     previous_date: date | None = None
@@ -343,13 +416,44 @@ def load(directory: Path, names: list[str], *, everyone: bool = False) -> Record
         }
 
     # Per-round rows, both corners of a round side by side.
-    by_bout: dict[tuple[str, str], dict[int, dict[str, Side]]] = defaultdict(lambda: defaultdict(dict))
-    for row in _read(directory / STATS):
-        match = _ROUND_NO.search(row.get("ROUND", ""))
-        if not match:
-            continue
-        by_bout[(row["EVENT"], row["BOUT"])][int(match.group(1))][key(row["FIGHTER"])] = Side.from_row(row)
+    return bouts
 
+
+def _read_rounds(
+    directory: Path, only: set[tuple[str, str]] | None
+) -> dict[tuple[str, str], dict[int, dict[str, Side]]]:
+    """Round-by-round rows, by bout and round and fighter. ``only`` limits it to those bouts.
+
+    A row outside ``only`` is passed over before it is turned into a dict,
+    which is where the time goes: the file is tens of thousands of rows."""
+    by_bout: dict[tuple[str, str], dict[int, dict[str, Side]]] = defaultdict(lambda: defaultdict(dict))
+    with (directory / STATS).open(newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        header = [column.strip() for column in next(reader, [])]
+        event_at, bout_at = header.index("EVENT"), header.index("BOUT")
+        wanted = {(event.strip(), bout.strip()) for event, bout in only} if only is not None else None
+        for values in reader:
+            if wanted is not None and (
+                len(values) <= max(event_at, bout_at)
+                or (values[event_at].strip(), values[bout_at].strip()) not in wanted
+            ):
+                continue
+            row = {k: (v or "").strip() for k, v in zip(header, values, strict=False) if k}
+            match = _ROUND_NO.search(row.get("ROUND", ""))
+            if not match:
+                continue
+            by_bout[(row["EVENT"], row["BOUT"])][int(match.group(1))][key(row["FIGHTER"])] = Side.from_row(row)
+    return by_bout
+
+
+def _build(
+    bouts: dict[tuple[str, str], dict],
+    by_bout: dict[tuple[str, str], dict[int, dict[str, Side]]],
+    wanted: set[str],
+    *,
+    everyone: bool,
+) -> tuple[dict[str, list[Fight]], dict[str, Rates]]:
+    """Fights in full for ``wanted`` (or everyone), and career totals for whoever has rounds."""
     fights: dict[str, list[Fight]] = defaultdict(list) if everyone else {k: [] for k in wanted}
     rates: dict[str, Rates] = defaultdict(Rates)
 
@@ -401,11 +505,14 @@ def load(directory: Path, names: list[str], *, everyone: bool = False) -> Record
 
     for history in fights.values():
         history.sort(key=lambda f: f.on or date.min)
+    return dict(fights), dict(rates)
 
+
+def _read_profiles(directory: Path, wanted: set[str] | None) -> dict[str, Profile]:
     profiles: dict[str, Profile] = {}
     for row in _read(directory / TOTT):
         k = key(row.get("FIGHTER", ""))
-        if not everyone and k not in wanted:
+        if wanted is not None and k not in wanted:
             continue
         candidate = Profile(
             name=row["FIGHTER"],
@@ -422,7 +529,4 @@ def load(directory: Path, names: list[str], *, everyone: bool = False) -> Record
         if held is None or filled > sum(x is not None for x in (held.height, held.reach, held.stance, held.dob)):
             profiles[k] = candidate
 
-    newest = max((d for d in dates.values() if d), default=None)
-    return Records(
-        fights=dict(fights), profiles=profiles, rates=dict(rates), newest_event=newest, pro=_espn(directory, wanted)
-    )
+    return profiles

@@ -66,6 +66,7 @@ class FakeChannel:
         self.edited: list[int] = []
         self.deleted: list[int] = []
         self.embeds: list[discord.Embed] = []
+        self.sends: list[dict] = []
         self.fail_with: Exception | None = None
         self._next_id = 1000
 
@@ -73,6 +74,7 @@ class FakeChannel:
         self._next_id += 1
         self.sent.append(self._next_id)
         self.embeds.append(kwargs.get("embed"))
+        self.sends.append(kwargs)
         return FakeMessage(self, self._next_id)
 
     def get_partial_message(self, message_id: int) -> FakeMessage:
@@ -397,3 +399,75 @@ def test_the_board_uses_the_jump_link_when_it_has_one(soon):
 
     assert pickem_board_embed(event, {}, 0, now=soon, picks_link=jump).url == jump
     assert pickem_board_embed(event, {}, 0, now=soon).url == event.espn_url
+
+
+# -- the fight-day reminder -------------------------------------------------------
+
+
+def fight_day_card(now, *, prelims_in: timedelta, main_card_in: timedelta):
+    event = card(bout("M1", ALLEN, PICO), start=now + prelims_in)
+    event.main_card_start = now + main_card_in
+    return event
+
+
+async def reminder(pub, event, now, channel, guild=None):
+    await pub._fight_day_reminder(guild or FakeGuild(), channel, event, now, PublishResult())
+
+
+async def test_the_fight_day_reminder_pings_everyone_twelve_hours_before_the_main_card(storage):
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    pub, channel = publisher(storage), FakeChannel()
+
+    early = fight_day_card(now, prelims_in=timedelta(hours=10), main_card_in=timedelta(hours=13))
+    await reminder(pub, early, now, channel)
+    assert channel.sent == [], "more than twelve hours before the main card"
+
+    event = fight_day_card(now, prelims_in=timedelta(hours=8), main_card_in=timedelta(hours=11))
+    await reminder(pub, event, now, channel)
+    assert len(channel.sent) == 1
+    sent = channel.sends[0]
+    assert sent["content"] == "@everyone"
+    assert sent["allowed_mentions"].everyone is True, "the one message allowed to reach the room"
+
+    await reminder(pub, event, now + timedelta(hours=1), channel)
+    assert len(channel.sent) == 1, "posted once, not on every pass"
+
+
+async def test_the_fight_day_reminder_comes_down_when_the_early_prelims_start(storage):
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    pub, channel = publisher(storage), FakeChannel()
+    event = fight_day_card(now, prelims_in=timedelta(hours=8), main_card_in=timedelta(hours=11))
+    await reminder(pub, event, now, channel)
+    posted = channel.sent[0]
+
+    await reminder(pub, event, event.start - timedelta(minutes=1), channel)
+    assert channel.deleted == [], "still up until the first fight"
+
+    await reminder(pub, event, event.start, channel)
+    assert channel.deleted == [posted], "taken down as the early prelims begin, hours before the main card"
+    await reminder(pub, event, event.start + timedelta(minutes=5), channel)
+    assert len(channel.sent) == 1, "and never posted again for that card"
+
+
+async def test_the_live_loop_takes_the_reminder_down_at_the_first_bell(storage):
+    """Not on the next board pass, which can be minutes later: the live loop
+    checks every fifteen seconds, from what was stored when it was posted."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    now = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    pub, channel, guild = publisher(storage), FakeChannel(), FakeGuild()
+    pub._channel = lambda guild, channel_id: channel
+    settings = SimpleNamespace(pickem_channel_id=channel.id)
+    event = fight_day_card(now, prelims_in=timedelta(hours=8), main_card_in=timedelta(hours=11))
+    await reminder(pub, event, now, channel, guild)
+
+    assert await pub.take_down_started_reminders(guild, settings, event.start - timedelta(seconds=15)) == 0
+    assert await pub.take_down_started_reminders(guild, settings, event.start + timedelta(seconds=5)) == 1
+    assert channel.deleted == channel.sent
+    assert await pub.take_down_started_reminders(guild, settings, event.start + timedelta(minutes=1)) == 0
+

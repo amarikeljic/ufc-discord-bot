@@ -62,6 +62,9 @@ class Config:
     image tells it otherwise, because in a container loopback is the container."""
     status_port: int = 8788
     """0 turns the dashboard summary off."""
+    log_dir: str = ""
+    """Where the rotating log file goes. Defaults to ``logs`` in the data
+    directory; ``off`` logs to the console only."""
 
     @classmethod
     def load(cls) -> Config:
@@ -93,4 +96,12 @@ class Config:
             stats_refresh_hours=max(1, _int("STATS_REFRESH_HOURS", 24)),
             status_host=os.getenv("STATUS_HOST", "127.0.0.1").strip() or "127.0.0.1",
             status_port=max(0, min(65535, _int("STATUS_PORT", 8788))),
+            log_dir=_log_dir(os.getenv("LOG_DIR", ""), os.getenv("DATA_DIR", "data").strip() or "data"),
         )
+
+
+def _log_dir(raw: str, data_dir: str) -> str:
+    raw = raw.strip()
+    if raw.lower() in ("off", "none", "0", "false"):
+        return ""
+    return raw or os.path.join(data_dir, "logs")

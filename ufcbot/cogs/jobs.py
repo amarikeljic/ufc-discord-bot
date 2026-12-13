@@ -25,7 +25,7 @@ import discord
 from discord.ext import commands, tasks
 
 from ..embeds import api_outage_embed, api_restored_embed, stale_data_embed
-from ..features.cardwatch import announcement_channel, news_channel
+from ..features.cardwatch import news_channel
 from ..features.sync import MissingPermissions
 from ..stats.service import in_dataset
 from ..util import central_time
@@ -38,6 +38,10 @@ log = logging.getLogger(__name__)
 # Live coverage bookkeeping is only needed while a card can still be interrupted
 # by a restart; after this it is dead weight in the database.
 LIVE_HISTORY = timedelta(days=14)
+
+# How long a server's data is kept after the bot is removed from it, in case the
+# removal was a mistake. A rejoin within this keeps everything.
+GUILD_GRACE = timedelta(days=30)
 
 # The boards are rebuilt on the hour rather than on a timer from start-up, so
 # "last updated" means the same thing whenever the bot was last restarted.
@@ -118,7 +122,7 @@ class JobsCog(commands.Cog):
         one. Failure is logged and dropped -- a missing career costs one pick,
         where a raised exception here would cost the rest of the nightly pass.
         """
-        from careers import top_up_booked
+        from ..tools.careers import top_up_booked
 
         try:
             found = await top_up_booked(self.bot.data, self.bot.config.data_dir)
@@ -214,6 +218,20 @@ class JobsCog(commands.Cog):
 
     @tasks.loop(time=ON_THE_HOUR)
     async def channels_loop(self) -> None:
+        """The hourly pass, never allowed to raise.
+
+        An exception that escapes a ``tasks.loop`` body ends the loop for good:
+        discord.py logs it once and the task is over until the next restart. The
+        steps below each guard themselves, but a database call between them
+        could still escape, and one bad hour would freeze every board until
+        somebody noticed. So the whole pass is guarded here as well.
+        """
+        try:
+            await self._hourly_pass()
+        except Exception:
+            log.exception("The hourly pass failed; the next one runs on the hour")
+
+    async def _hourly_pass(self) -> None:
         """The hourly pass, in the order the steps depend on each other.
 
         New data first, so everything below it describes the same fights: grade
@@ -242,11 +260,30 @@ class JobsCog(commands.Cog):
             await self.bot.storage.prune_live_data(discord.utils.utcnow() - LIVE_HISTORY)
         except Exception:  # housekeeping is never worth a failed tick
             log.exception("Pruning live coverage history failed")
+        try:
+            await self._forget_departed_guilds()
+        except Exception:  # housekeeping is never worth a failed tick
+            log.exception("Deleting data for guilds the bot has left failed")
         # Normally done the moment the last result posts; this catches a card
         # whose final result landed while the bot was not running.
         await self._close_finished_events()
+        # Normally posted with the last result too; this catches a card whose
+        # last fight only finished grading on this pass.
+        await self._post_recaps()
 
         await self._announce_and_publish()
+
+    async def _forget_departed_guilds(self) -> None:
+        """Delete the data of servers the bot left more than GUILD_GRACE ago.
+
+        Skips any it is somehow in again, in case the rejoin was missed while
+        the bot was down."""
+        for guild_id in await self.bot.storage.guilds_left_before(discord.utils.utcnow() - GUILD_GRACE):
+            if self.bot.get_guild(guild_id) is not None:
+                await self.bot.storage.guild_returned(guild_id)
+                continue
+            await self.bot.storage.delete_guild(guild_id)
+            log.info("Deleted stored data for guild %s, %d days after the bot left it", guild_id, GUILD_GRACE.days)
 
     async def _announce_and_publish(self) -> None:
         """Say what has changed since the last look, then redraw every board."""
@@ -280,14 +317,10 @@ class JobsCog(commands.Cog):
             try:
                 await self.bot.cardwatch.announce(guild, settings, changes)
                 await self.bot.ratingswatch.announce(guild, settings, moves)
-                if stale is not None:
-                    channel = news_channel(guild, settings)
-                    if channel is not None:
-                        await channel.send(embed=stale)
-                if health is not None:
-                    channel = announcement_channel(guild, settings)
-                    if channel is not None:
-                        await channel.send(embed=health)
+                channel = news_channel(guild, settings)
+                for notice in (stale, health):
+                    if notice is not None and channel is not None:
+                        await channel.send(embed=notice)
             except Exception:
                 log.exception("Announcing changes failed in guild %s", guild.id)
 
@@ -328,6 +361,21 @@ class JobsCog(commands.Cog):
                     log.info("Ended %d finished event(s) in guild %s", ended, guild.id)
             except Exception:  # the boards still have work to do
                 log.exception("Closing finished events failed in guild %s", guild.id)
+
+    async def _post_recaps(self) -> None:
+        """Post each settled card's recap in every server's news channel, once."""
+        try:
+            cards = await self.bot.recaps.settled_cards()
+            if not cards:
+                return
+            for settings in await self.bot.storage.guilds_with_channels():
+                guild = self.bot.get_guild(settings.guild_id)
+                if guild is None:
+                    continue
+                for card in cards:
+                    await self.bot.recaps.post(guild, settings, card)
+        except Exception:  # never worth the rest of the pass
+            log.exception("Posting the card recap failed")
 
     async def _api_health_notice(self) -> discord.Embed | None:
         """A warning that ESPN has stopped answering, or the all-clear, or nothing.
@@ -406,6 +454,7 @@ class JobsCog(commands.Cog):
         # entry here rather than on the hourly pass is the difference between
         # the event ending with the card and ending at midnight.
         await self._close_finished_events()
+        await self._post_recaps()
         try:
             clean = await self._publish_boards()
             self._last_pickem_redraw = now
@@ -455,10 +504,32 @@ class JobsCog(commands.Cog):
         except Exception:  # never worth the live loop
             log.exception("Keeping the pick'em fight times current failed")
 
+    async def _take_down_reminders(self) -> None:
+        """Delete each fight-day reminder as its card's early prelims start."""
+        now = discord.utils.utcnow()
+        try:
+            for settings in await self.bot.storage.guilds_with_channels():
+                guild = self.bot.get_guild(settings.guild_id)
+                if guild is not None and settings.pickem_channel_id:
+                    await self.bot.publisher.take_down_started_reminders(guild, settings, now)
+        except Exception:  # never worth the live loop
+            log.exception("Taking down the fight-day reminder failed")
+
     @tasks.loop(seconds=15)
     async def live_loop(self) -> None:
-        """Post live fight updates while a card is on. Cheap when nothing is happening."""
+        """Post live fight updates while a card is on, never allowed to raise.
+
+        Guarded for the same reason as the hourly pass: an escaped exception
+        would end live coverage until the next restart."""
         self.bot.heartbeats["live"] = discord.utils.utcnow()
+        try:
+            await self._live_tick()
+        except Exception:
+            log.exception("Live loop tick failed; trying again in 15 seconds")
+
+    async def _live_tick(self) -> None:
+        """One live tick. Cheap when nothing is happening."""
+        await self._take_down_reminders()
         await self._keep_pickem_times()
         channels: list[discord.TextChannel] = []
         for settings in await self.bot.storage.guilds_with_live():

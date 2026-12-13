@@ -496,10 +496,10 @@ def _style_overlap(styles: list[str], other: list[str]) -> list[str]:
     return [s for s in styles if s in other and s != "all-rounder"]
 
 
-def _blueprints(victim: FighterFacts, attacker: FighterFacts, records: Records) -> list[str]:
+def _blueprints(victim: FighterFacts, attacker: FighterFacts, records: Records, today: date) -> list[str]:
     """The victim's losses to fighters who fight the way the attacker does."""
     out = []
-    since = date.today() - BLUEPRINT_WITHIN
+    since = today - BLUEPRINT_WITHIN
     for f in victim.fights:
         if f.result != "L" or f.on is None or f.on < since:
             continue
@@ -640,8 +640,8 @@ def build(
         lines.append(f"They have met before: {describe_fight(f, a.name)}")
 
     # Blueprints.
-    lines.extend(_blueprints(b, a, records))
-    lines.extend(_blueprints(a, b, records))
+    lines.extend(_blueprints(b, a, records, today))
+    lines.extend(_blueprints(a, b, records, today))
 
     m.recent_a = [describe_fight(f, a.name) for f in a.fights[-RECENT:]]
     m.recent_b = [describe_fight(f, b.name) for f in b.fights[-RECENT:]]

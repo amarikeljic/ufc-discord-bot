@@ -1,12 +1,12 @@
 """Fetch the sportsbook archive from ESPN into the data directory.
 
-Run with:  python odds.py            (fetch whatever is missing)
-           python odds.py --from 2024
+Run with:  python -m ufcbot.tools.odds            (fetch whatever is missing)
+           python -m ufcbot.tools.odds --from 2024
 
 The bot prices a live card from Polymarket, which has no usable history once a
 market resolves. ESPN keeps one: an opening and a closing moneyline per corner,
 for cards that have already happened. That is what makes it possible to ask
-whether the model knows anything the market does not -- see ``benchmark.py``,
+whether the model knows anything the market does not -- see ``ufcbot.tools.benchmark``,
 which is the only thing that reads this file.
 
 Coverage is a matter of who ESPN was in business with, so it is uneven and the

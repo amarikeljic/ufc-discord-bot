@@ -10,15 +10,14 @@ means is a fixed one per kind of argument (``outline.MEANINGS``), true whenever
 that argument fires, followed by how often fighters with that edge have won.
 
 The text is a pure function of the outline: the same data always gives the
-same breakdown. Each sentence carries a stable key (``pick.grappling.e1``), and
-a breakdown is saved with them, so checking a saved one against newer data can
-say exactly which facts moved, appeared or went.
+same breakdown, which is why none is saved. Each sentence carries a stable key
+(``pick.grappling.e1``), for tests and for comparing two builds.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .outline import NUMBER_WORDS, Argument, Outline, a_share, article
 
@@ -49,9 +48,7 @@ class SectionPlan:
 class Composed:
     text: str
     facts: dict[str, str]
-    """Every sentence by key, in order, for the next check to compare against."""
-    changes: list[str] = field(default_factory=list)
-    """For a refresh: what moved since the saved version, section by section."""
+    """Every sentence by key, in order."""
 
 
 def _numbers(text: str) -> set[str]:
@@ -182,20 +179,3 @@ def write(o: Outline, *, scheduled_rounds: int, division: str | None) -> Compose
         parts.append(f"{plan.label}\n{body}")
     parts.append(f"Pick: {o.pick}")
     return Composed("\n\n".join(parts), {f.key: f.text for p in plans for f in p.facts})
-
-
-def refresh(saved: dict[str, str], o: Outline, *, scheduled_rounds: int, division: str | None) -> Composed:
-    """The breakdown as today's data writes it, and what changed from ``saved``."""
-    composed = write(o, scheduled_rounds=scheduled_rounds, division=division)
-    for plan in plan_sections(o, scheduled_rounds=scheduled_rounds, division=division):
-        keys = [f.key for f in plan.facts]
-        updated = sum(1 for k in keys if k in saved and saved[k] != composed.facts[k])
-        added = sum(1 for k in keys if k not in saved)
-        removed = sum(1 for k in saved if k.startswith(plan.prefix) and k not in composed.facts)
-        bits = [f"{n} {word}" for n, word in ((updated, "updated"), (added, "added"), (removed, "removed")) if n]
-        if bits:
-            n = updated + added + removed
-            composed.changes.append(
-                f"{plan.label.strip('*')}: {', '.join(bits)} {'sentence' if n == 1 else 'sentences'}."
-            )
-    return composed

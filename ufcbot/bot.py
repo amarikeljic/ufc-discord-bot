@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +12,10 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
+from . import audit
 from .breakdown.service import BreakdownService
+from .cogs.guards import on_command_error
+from .cogs.jobs import GUILD_GRACE
 from .config import Config
 from .embeds.images import MatchupImages
 from .features.cardwatch import CardWatch
@@ -18,6 +23,7 @@ from .features.channels import ChannelPublisher
 from .features.live import LiveCoverage
 from .features.pickem import PickemService
 from .features.ratings import RatingsWatch
+from .features.recap import CardRecaps
 from .features.sync import EventSyncer
 from .features.tracking import PredictionTracker
 from .models import Event
@@ -35,6 +41,9 @@ from .ui.pickem import PICKEM_BUTTONS
 log = logging.getLogger(__name__)
 
 EXTENSIONS = ("ufcbot.cogs.ufc", "ufcbot.cogs.jobs")
+
+# Fingerprints of the command list last sent to Discord, per target.
+COMMAND_STAMPS = "commands.json"
 
 # How long the picking has to stop before the board is redrawn. A member working
 # down a twelve-fight card makes a dozen picks in a minute, and a board that
@@ -82,6 +91,7 @@ class UFCBot(commands.Bot):
         self.pickem = PickemService(self.data, self.storage)
         self.cardwatch = CardWatch(self.data, self.storage, days_ahead=config.default_days_ahead)
         self.ratingswatch = RatingsWatch(self.storage)
+        self.recaps = CardRecaps(self.data, self.storage)
         self.publisher = ChannelPublisher(
             self.data,
             self.storage,
@@ -92,7 +102,7 @@ class UFCBot(commands.Bot):
             ledger_provider=self.ledgers,
         )
         self.images = MatchupImages(self.http_client)
-        self.breakdowns = BreakdownService(Path(config.data_dir), stats=self.stats)
+        self.breakdowns = BreakdownService(Path(config.data_dir), stats=self.stats, storage=self.storage)
         # Pending board redraws, one per guild, replaced as each new pick lands.
         self._pickem_redraws: dict[int, asyncio.Task] = {}
         self.live = LiveCoverage(
@@ -129,7 +139,11 @@ class UFCBot(commands.Bot):
         except Exception:
             log.exception("Redrawing the pick'em board failed in guild %s", guild_id)
         finally:
-            self._pickem_redraws.pop(guild_id, None)
+            # Only this task's own entry. A cancelled redraw exits after its
+            # replacement is already in the dict, and clearing that one would
+            # leave the next pick unable to cancel it: two redraws, not one.
+            if self._pickem_redraws.get(guild_id) is asyncio.current_task():
+                del self._pickem_redraws[guild_id]
 
     @property
     def predictions_available(self) -> bool:
@@ -158,6 +172,8 @@ class UFCBot(commands.Bot):
         )
 
     async def setup_hook(self) -> None:
+        # Every channel message the bot sends, edits or deletes gets a log line.
+        audit.install(self)
         await self.http_client.start()
         await self.storage.connect()
         if self.status_server is not None:
@@ -177,6 +193,10 @@ class UFCBot(commands.Bot):
         # working on messages posted before this restart.
         self.add_dynamic_items(*PICKEM_BUTTONS)
 
+        # A command that fails is answered and logged here, instead of leaving
+        # the person looking at "The application did not respond".
+        self.tree.error(on_command_error)
+
         for extension in EXTENSIONS:
             await self.load_extension(extension)
             log.info("Loaded extension %s", extension)
@@ -184,16 +204,46 @@ class UFCBot(commands.Bot):
         await self._register_commands()
 
     async def _register_commands(self) -> None:
+        """Send the command list to Discord, but only when it has changed.
+
+        Discord limits how often commands can be re-registered (about 200 a day),
+        and every deploy is a restart, so the list is fingerprinted and a start
+        whose commands are the same as the last one's skips the upload. Delete
+        ``commands.json`` in the data directory to force one."""
+        stamps_path = Path(self.config.data_dir) / COMMAND_STAMPS
+        try:
+            stamps = json.loads(stamps_path.read_text())
+        except (OSError, ValueError):
+            stamps = {}
+
+        targets: list[discord.Object | None] = []
         if self.config.dev_guild_ids:
             # Guild commands appear immediately, which makes development bearable.
             for guild_id in self.config.dev_guild_ids:
                 guild = discord.Object(id=guild_id)
                 self.tree.copy_global_to(guild=guild)
-                synced = await self.tree.sync(guild=guild)
-                log.info("Registered %d commands in guild %s", len(synced), guild_id)
+                targets.append(guild)
         else:
-            synced = await self.tree.sync()
-            log.info("Registered %d global commands (may take up to an hour to appear)", len(synced))
+            targets.append(None)
+
+        for guild in targets:
+            key = str(guild.id) if guild else "global"
+            commands_now = [command.to_dict(self.tree) for command in self.tree.get_commands(guild=guild)]
+            digest = hashlib.sha1(json.dumps(commands_now, sort_keys=True, default=str).encode()).hexdigest()
+            if stamps.get(key) == digest:
+                log.info("Commands unchanged for %s; not re-registering", key)
+                continue
+            synced = await self.tree.sync(guild=guild)
+            stamps[key] = digest
+            if guild:
+                log.info("Registered %d commands in guild %s", len(synced), guild.id)
+            else:
+                log.info("Registered %d global commands (may take up to an hour to appear)", len(synced))
+
+        try:
+            stamps_path.write_text(json.dumps(stamps, indent=1))
+        except OSError as exc:  # costs a re-upload next start, nothing more
+            log.warning("Could not save the command fingerprint: %s", exc)
 
     def _connected(self) -> None:
         if self.connected_since is None or self.disconnected_since is not None:
@@ -215,9 +265,15 @@ class UFCBot(commands.Bot):
         )
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
-        # Drop stored state for servers the bot is no longer in.
-        await self.storage.delete_guild(guild.id)
-        log.info("Removed stored data for guild %s", guild.id)
+        # Kept for a grace period rather than deleted on the spot: a kick by
+        # mistake would otherwise take every pick and point in the server with
+        # it. The hourly pass deletes what is still gone after GUILD_GRACE.
+        await self.storage.guild_left(guild.id)
+        log.info("Left guild %s; its data is kept for %d days in case the bot comes back", guild.id, GUILD_GRACE.days)
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        if await self.storage.guild_returned(guild.id):
+            log.info("Back in guild %s; its stored data was kept", guild.id)
 
     async def close(self) -> None:
         if self.status_server is not None:

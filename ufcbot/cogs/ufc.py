@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-import math
-import sys
-from datetime import date, timedelta
+from datetime import date
 from typing import TYPE_CHECKING
 
 import discord
@@ -25,36 +23,20 @@ from ..embeds import (
     stamp,
 )
 from ..embeds.breakdown import breakdown_embeds
-from ..embeds.common import plural
+from ..embeds.health import server_embed
+from ..features.pickem import bout_label
 from ..features.sync import MissingPermissions
 from ..models import Event
 from ..records import GuildSettings
 from ..stats.rankings import Ranked, pound_for_pound_rank, standing
 from ..ui.fighter import FighterView
-from ..util import format_duration, resident_memory_mb, truncate
+from ..util import truncate
+from .guards import in_guild, require
 
 if TYPE_CHECKING:
     from ..bot import UFCBot
 
 log = logging.getLogger(__name__)
-
-# Live coverage bookkeeping is only needed while a card can still be interrupted
-# by a restart; after this it is dead weight in the database.
-LIVE_HISTORY = timedelta(days=14)
-
-# The boards are rebuilt on the hour rather than on a timer from start-up, so
-# "last updated" means the same thing whenever the bot was last restarted.
-# How long the newest card can be missing upstream before the bot says so. Two
-# days is ordinary lateness; beyond that something is wrong worth knowing about.
-STALE_DATA_AFTER = timedelta(days=4)
-
-# A live post makes the boards wrong at once -- a winner named, a pick settled --
-# so they are rebuilt there and then instead of waiting for the hour. Posts arrive
-# in bursts, so a rebuild that comes too soon after the last one waits for the
-# next tick rather than being dropped: the update always lands, at worst this
-# long after the post that caused it.
-LIVE_REFRESH_COOLDOWN = timedelta(seconds=45)
-
 
 class UFCCog(commands.Cog):
     """UFC schedules, fight cards, fighter stats, predictions and event syncing."""
@@ -77,7 +59,7 @@ class UFCCog(commands.Cog):
     )
     channels = app_commands.Group(
         name="channels",
-        description="Auto-updating boards: picks, schedule, live coverage, pick'em and ratings",
+        description="Auto-updating boards: news, picks, schedule, live coverage, pick'em and ratings",
         parent=ufc,
         guild_only=True,
         default_permissions=discord.Permissions(manage_guild=True),
@@ -287,8 +269,9 @@ class UFCCog(commands.Cog):
 
         await interaction.response.defer(thinking=True)
         try:
-            # A saved breakdown is checked against today's data on the way out;
-            # a new one is built and saved. Either takes about a second.
+            # Built fresh from today's data in about a second; for two who have
+            # fought and are not booked again, rebuilt as it stood before their
+            # latest fight, with the result.
             result = await service.breakdown(
                 career_a.name,
                 career_b.name,
@@ -343,6 +326,7 @@ class UFCCog(commands.Cog):
 
     @pickem.command(name="stats", description="Points, win rate and card-by-card history")
     @app_commands.describe(member="Whose stats to show; defaults to you")
+    @in_guild()
     async def pickem_stats(self, interaction: discord.Interaction, member: discord.Member | None = None) -> None:
         target = member or interaction.user
         guild_id = interaction.guild_id or 0
@@ -352,6 +336,7 @@ class UFCCog(commands.Cog):
 
     @pickem.command(name="picks", description="Everyone's picks for one card, fight by fight")
     @app_commands.describe(event="Card name, for example 'UFC 331'. Defaults to the card on now, or the last one.")
+    @in_guild()
     async def pickem_picks(self, interaction: discord.Interaction, event: str | None = None) -> None:
         await interaction.response.defer()
         if event is None:
@@ -388,6 +373,51 @@ class UFCCog(commands.Cog):
             if needle in name.casefold()
         ][:25]
 
+    # -- voiding a fight ------------------------------------------------------------
+
+    # Visible to everyone in the command list, because Discord can only hide a
+    # top-level command and this lives under /ufc. Only administrators can run
+    # it: the check below is enforced by the bot on every call.
+    @ufc.command(name="void", description="Void one fight in pick'em so every point won or lost on it is 0 (needs Administrator)")
+    @app_commands.describe(
+        fight="The fight to void. Start typing a fighter or a card; the most recent come first",
+        undo="Put the points back on a fight voided earlier",
+    )
+    @require(administrator=True)
+    async def void(self, interaction: discord.Interaction, fight: str, undo: bool = False) -> None:
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        found = await self.bot.pickem.find_bouts(guild.id, fight)
+        if not found:
+            await interaction.followup.send(
+                f"No fight anyone picked in this server matched **{truncate(fight, 80)}**.", ephemeral=True
+            )
+            return
+        if undo:
+            # Undoing is about a fight voided before, which need not be the newest.
+            found = [bout for bout in found if bout.voided] or found
+        bout = found[0]  # the most recent of the matches
+        result = await self.bot.pickem.void_bout(guild.id, bout, by=interaction.user.id, undo=undo)
+        if result.ok:
+            settings = await self._settings(guild.id)
+            board = await self.bot.publisher.publish_pickem(guild, settings)
+            if board.errors:
+                result.message += "\n⚠️ The leaderboards could not be redrawn yet; the hourly pass will catch them up."
+        await interaction.followup.send(result.message, ephemeral=True)
+
+    @void.autocomplete("fight")
+    async def void_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if interaction.guild_id is None:
+            return []
+        try:
+            bouts = await self.bot.pickem.find_bouts(interaction.guild_id, current)
+        except Exception as exc:  # autocomplete must never raise
+            log.debug("Void autocomplete failed: %r", exc)
+            return []
+        return [app_commands.Choice(name=truncate(bout_label(bout), 100), value=bout.bout_id) for bout in bouts[:25]]
+
     # -- health -----------------------------------------------------------------
 
     @ufc.command(name="server", description="How the bot is doing: latency, uptime, memory and data")
@@ -397,79 +427,14 @@ class UFCCog(commands.Cog):
         started = discord.utils.utcnow()
         await interaction.response.defer()
 
-        gateway = self.bot.latency
-        up = (discord.utils.utcnow() - self.bot.started_at).total_seconds()
         answered = (discord.utils.utcnow() - started).total_seconds() * 1000
-        memory = resident_memory_mb()
-
-        embed = discord.Embed(
-            title=self.bot.user.display_name if self.bot.user else "Bot",
-            description=f"Online for **{format_duration(up)}** \u00b7 since "
-            f"{discord.utils.format_dt(self.bot.started_at, 'f')}",
-            colour=UFC_RED,
-        )
-        if self.bot.user:
-            embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-
-        embed.add_field(
-            name="Connection",
-            value="\n".join(
-                [
-                    "Gateway \u2014" if math.isnan(gateway) else f"Gateway **{gateway * 1000:.0f}ms**",
-                    f"Response **{answered:.0f}ms**",
-                    f"Serving {plural(len(self.bot.guilds), 'server')}",
-                ]
-            ),
-            inline=True,
-        )
-
-        # Broken down, because "129 MB" on its own says nothing about whether a
-        # cache has misbehaved or the heap has simply not been handed back.
-        http = self.bot.http_client
-        health = [
-            f"Memory **{memory:,.0f} MB**" if memory is not None else "Memory \u2014",
-            f"Cache {http._held / 1024 / 1024:.1f} MB \u00b7 {len(http._cache)} docs",
-            f"Faces {self.bot.images._held / 1024 / 1024:.1f} MB \u00b7 {len(self.bot.data._athletes)} fighters",
-        ]
-        stats = self.bot.stats
-        if self.bot.config.enable_predictions:
-            newest = stats.careers.newest_event if stats.careers else None
-            if not stats.can_predict:
-                health.append("Model **not loaded**")
-            elif newest:
-                health.append(f"Fights to **{newest:%b %d}**")
-                health.append("Ratings **up to date**" if not stats.is_behind else "Ratings **behind**")
-            else:
-                health.append("Model **ready**")
-            # Whether the professional careers are here, because without them the
-            # bot looks identical from the outside and is measurably worse: the
-            # two graph features go constant and no debut can be called at all.
-            # It shipped that way once and took half an hour of log-reading to
-            # notice, which is what this line is for.
-            if stats.careers is not None:
-                fights = stats.careers.professional_fights
-                health.append(
-                    f"Careers **{fights:,}** fights"
-                    if fights
-                    else "Careers **missing** · run careers.py"
-                )
-        embed.add_field(name="Health", value="\n".join(health), inline=True)
-
-        if "pandas" in sys.modules:
-            # Training normally runs in a subprocess that exits and gives its
-            # memory back. Where spawning is unavailable it falls back to this
-            # process, and what it loads there stays for the life of the bot.
-            embed.add_field(
-                name="\u26a0\ufe0f Heads up",
-                value="Training ran in this process. A restart gives back about 150 MB.",
-                inline=False,
-            )
-        await interaction.followup.send(embed=stamp(embed))
+        await interaction.followup.send(embed=server_embed(self.bot, answered_ms=answered))
 
     # -- channel boards ---------------------------------------------------------
 
-    @channels.command(name="set", description="Choose channels for picks, schedule, live coverage, pick'em and ratings")
+    @channels.command(name="set", description="Choose channels for news, picks, schedule, live coverage, pick'em and ratings")
     @app_commands.describe(
+        news="Channel for card changes, ratings moves, card recaps and bot notices (default: the live channel)",
         predictions="Channel for the picks board (one message per upcoming card)",
         schedule="Channel for the upcoming-cards board",
         live="Channel for live coverage: fight previews, round stats and results",
@@ -478,9 +443,11 @@ class UFCCog(commands.Cog):
         womens_divisions="Include the women's divisions on the ratings boards (default yes)",
         since="Only count cards from this date (YYYY-MM-DD) in the scorecard",
     )
+    @require(manage_guild=True)
     async def channels_set(
         self,
         interaction: discord.Interaction,
+        news: discord.TextChannel | None = None,
         predictions: discord.TextChannel | None = None,
         schedule: discord.TextChannel | None = None,
         live: discord.TextChannel | None = None,
@@ -489,9 +456,9 @@ class UFCCog(commands.Cog):
         womens_divisions: bool | None = None,
         since: str | None = None,
     ) -> None:
-        if not any((predictions, schedule, live, pickem, rankings, since)) and womens_divisions is None:
+        if not any((news, predictions, schedule, live, pickem, rankings, since)) and womens_divisions is None:
             await interaction.response.send_message(
-                "Pass at least one of predictions, schedule, live, pickem, rankings or since.",
+                "Pass at least one of news, predictions, schedule, live, pickem, rankings or since.",
                 ephemeral=True,
             )
             return
@@ -507,6 +474,8 @@ class UFCCog(commands.Cog):
                 return
 
         settings = await self._settings(interaction.guild_id)
+        if news is not None:
+            settings.news_channel_id = news.id
         if predictions is not None:
             settings.predictions_channel_id = predictions.id
         if schedule is not None:
@@ -533,8 +502,10 @@ class UFCCog(commands.Cog):
         )
 
     @channels.command(name="clear", description="Stop maintaining all boards in this server")
+    @require(manage_guild=True)
     async def channels_clear(self, interaction: discord.Interaction) -> None:
         settings = await self._settings(interaction.guild_id)
+        settings.news_channel_id = None
         settings.predictions_channel_id = None
         settings.schedule_channel_id = None
         settings.live_channel_id = None
@@ -546,6 +517,7 @@ class UFCCog(commands.Cog):
         )
 
     @channels.command(name="refresh", description="Update every board in this server now")
+    @require(manage_guild=True)
     async def channels_refresh(self, interaction: discord.Interaction) -> None:
         settings = await self._settings(interaction.guild_id)
         if not settings.has_channels:
@@ -562,7 +534,16 @@ class UFCCog(commands.Cog):
         def chan(channel_id: int | None) -> str:
             return f"<#{channel_id}>" if channel_id else "off"
 
+        if settings.news_channel_id:
+            news = chan(settings.news_channel_id)
+        elif settings.live_channel_id:
+            news = f"{chan(settings.live_channel_id)} (the live channel; set `news` to move it)"
+        elif settings.schedule_channel_id:
+            news = f"{chan(settings.schedule_channel_id)} (the schedule channel; set `news` to move it)"
+        else:
+            news = "off"
         lines = [
+            f"News: {news}",
             f"Picks board: {chan(settings.predictions_channel_id)}",
             f"Schedule: {chan(settings.schedule_channel_id)}",
             f"Live fights: {chan(settings.live_channel_id)}",
@@ -641,6 +622,7 @@ class UFCCog(commands.Cog):
     # -- sync administration ------------------------------------------------
 
     @sync.command(name="enable", description="Turn on automatic Discord scheduled events")
+    @require(manage_events=True)
     async def sync_enable(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
         settings = await self._settings(interaction.guild_id)
@@ -649,6 +631,7 @@ class UFCCog(commands.Cog):
         await self._run_and_report(interaction, settings, header="Sync enabled.")
 
     @sync.command(name="disable", description="Turn off automatic Discord scheduled events")
+    @require(manage_events=True)
     async def sync_disable(self, interaction: discord.Interaction) -> None:
         settings = await self._settings(interaction.guild_id)
         settings.sync_enabled = False
@@ -658,12 +641,14 @@ class UFCCog(commands.Cog):
         )
 
     @sync.command(name="now", description="Run a sync straight away")
+    @require(manage_events=True)
     async def sync_now(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
         settings = await self._settings(interaction.guild_id)
         await self._run_and_report(interaction, settings)
 
     @sync.command(name="status", description="Show this server's sync settings")
+    @require(manage_events=True)
     async def sync_status(self, interaction: discord.Interaction) -> None:
         settings = await self._settings(interaction.guild_id)
         links = await self.bot.storage.get_links(interaction.guild_id or 0)
@@ -685,11 +670,6 @@ class UFCCog(commands.Cog):
             inline=True,
         )
         embed.add_field(name="Events tracked", value=str(len(links)), inline=True)
-        embed.add_field(
-            name="Announcements",
-            value=f"<#{settings.announce_channel_id}>" if settings.announce_channel_id else "Off",
-            inline=True,
-        )
         # A step of the hourly pass, on the one pass a day that lands at midnight.
         embed.add_field(name="Runs", value="On the midnight Central pass", inline=True)
         await interaction.response.send_message(embed=stamp(embed), ephemeral=True)
@@ -700,7 +680,6 @@ class UFCCog(commands.Cog):
         duration_minutes="How long after the main card (or prelims) starts each event ends (30-1440)",
         counted_from="What the event's length counts from; the event itself always opens with the first fight",
         include_contender_series="Include Dana White's Contender Series cards",
-        announce_channel="Channel for card changes and bot notices; omit to leave unchanged",
     )
     @app_commands.choices(
         counted_from=[
@@ -708,6 +687,7 @@ class UFCCog(commands.Cog):
             app_commands.Choice(name="Prelims", value="prelims"),
         ]
     )
+    @require(manage_events=True)
     async def sync_settings(
         self,
         interaction: discord.Interaction,
@@ -715,7 +695,6 @@ class UFCCog(commands.Cog):
         duration_minutes: int | None = None,
         counted_from: app_commands.Choice[str] | None = None,
         include_contender_series: bool | None = None,
-        announce_channel: discord.TextChannel | None = None,
     ) -> None:
         settings = await self._settings(interaction.guild_id)
 
@@ -727,8 +706,6 @@ class UFCCog(commands.Cog):
             settings.start_anchor = counted_from.value
         if include_contender_series is not None:
             settings.include_contender_series = include_contender_series
-        if announce_channel is not None:
-            settings.announce_channel_id = announce_channel.id
 
         await self.bot.storage.save_settings(settings)
         await interaction.response.send_message(

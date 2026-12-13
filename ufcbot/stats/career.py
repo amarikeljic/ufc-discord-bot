@@ -55,7 +55,7 @@ ELO_K = 32.0
 # want different things from a rating: one a readable, stable ranking, the
 # other log loss. At 128 the spread of ratings roughly triples, which would
 # rewrite every board constant above for a gain nobody reading a board would
-# see. See ``evaluate.py`` to re-run the comparison as events accumulate.
+# see. See ``ufcbot.tools.evaluate`` to re-run the comparison as events accumulate.
 MODEL_ELO_K = 128.0
 
 # What a rating point is worth, in both systems. A gap of this many points is

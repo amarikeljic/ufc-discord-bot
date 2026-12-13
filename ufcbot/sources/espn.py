@@ -84,6 +84,11 @@ class UFCData:
         self.odds_memory = odds_memory
         self._athletes: OrderedDict[str, tuple[float, Fighter]] = OrderedDict()
 
+    @property
+    def fighters_cached(self) -> int:
+        """Fighters held in memory from ESPN profiles."""
+        return len(self._athletes)
+
     # -- schedules ----------------------------------------------------------
 
     async def _window_refs(self, start: datetime, end: datetime) -> list[str]:

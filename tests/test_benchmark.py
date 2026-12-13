@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from benchmark import STAKE, _american, _athlete, _implied, market, payout
+from ufcbot.tools.benchmark import STAKE, _american, _athlete, _implied, market, payout
 
 
 def side(athlete: str, *, open_ml: str | None = None, close_ml: str | None = None) -> dict:

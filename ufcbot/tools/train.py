@@ -1,7 +1,7 @@
 """Download the latest fight data and train the prediction model.
 
-Run with:  python train.py            (refresh data if changed, retrain)
-           python train.py --force    (retrain even when nothing changed)
+Run with:  python -m ufcbot.tools.train            (refresh data if changed, retrain)
+           python -m ufcbot.tools.train --force    (retrain even when nothing changed)
 
 The bot runs this same job on its own, in a process of its own, so this is only
 needed to train ahead of first launch or to inspect the evaluation numbers.

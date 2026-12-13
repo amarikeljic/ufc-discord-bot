@@ -107,6 +107,20 @@ def _signature(embed: discord.Embed, extra: str = "") -> str:
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()
 
 
+def _reminder_signature(event: Event) -> str:
+    return f"fight-day:{event.start.isoformat()}"
+
+
+def _reminder_ends(signature: str | None) -> datetime | None:
+    """When a fight-day reminder comes down: its card's first fight. None if not recorded."""
+    if not signature or not signature.startswith("fight-day:"):
+        return None
+    try:
+        return datetime.fromisoformat(signature.removeprefix("fight-day:"))
+    except ValueError:
+        return None
+
+
 @dataclass(slots=True)
 class _Board:
     """One board the picks channel should show, for putting in its place."""
@@ -179,6 +193,18 @@ class ChannelPublisher:
         # out from, the times), and the line-up the last read gave.
         self._held_times: dict[str, tuple[tuple[str, ...], dict[str, datetime]]] = {}
         self._last_lineup: dict[str, tuple[str, ...]] = {}
+        # One publish at a time per guild. The hourly pass, the redraw after a
+        # pick and the refresh after a live post all land here on their own
+        # clocks, and two at once would each see no message where one belongs
+        # and both send it: two boards, or two @everyone reminders of which
+        # only one is remembered and so only one is ever taken down.
+        self._locks: dict[int, asyncio.Lock] = {}
+
+    def _lock(self, guild_id: int) -> asyncio.Lock:
+        lock = self._locks.get(guild_id)
+        if lock is None:
+            lock = self._locks[guild_id] = asyncio.Lock()
+        return lock
 
     async def publish(self, guild: discord.Guild, settings: GuildSettings, *, force: bool = False) -> PublishResult:
         """Bring every configured board in this guild up to date.
@@ -186,6 +212,10 @@ class ChannelPublisher:
         ``force`` rewrites boards even when unchanged, which also re-sends any
         board message someone deleted.
         """
+        async with self._lock(guild.id):
+            return await self._publish_all(guild, settings, force)
+
+    async def _publish_all(self, guild: discord.Guild, settings: GuildSettings, force: bool) -> PublishResult:
         result = PublishResult()
         jobs = (
             ("schedule", settings.schedule_channel_id, self._publish_schedule),
@@ -213,7 +243,8 @@ class ChannelPublisher:
         result = PublishResult()
         channel = self._channel(guild, settings.pickem_channel_id)
         if channel is not None:
-            await self._publish_pickem(guild, channel, settings, result, False)
+            async with self._lock(guild.id):
+                await self._publish_pickem(guild, channel, settings, result, False)
         return result
 
     # -- boards ------------------------------------------------------------------
@@ -531,9 +562,8 @@ class ChannelPublisher:
         channel is for between cards, and a message that keeps its place is a
         message people can scroll back to.
 
-        The board is the part that turns over: one per card, deleted and
-        reposted as the card changes, so a card opening reads as something
-        happening rather than as a message quietly changing under everyone.
+        Beneath them, one board that follows whichever card pick'em is on,
+        edited in place as the card turns over (see ``_pickem_board``).
         """
         now = datetime.now(UTC)
         current = await self.pickem.current_event()
@@ -598,9 +628,17 @@ class ChannelPublisher:
             # The card has begun; picks on the early prelims are already closed.
             await self._remove_post(guild, channel, KIND_FIGHT_DAY, key, result)
             return
-        if not timedelta(0) < main_card - now <= FIGHT_DAY_NOTICE:
+        posted = await self.storage.get_post(guild.id, KIND_FIGHT_DAY, key)
+        if posted is not None:
+            # Up already. Its signature carries the time it comes down, kept in
+            # step with the card's in case the start moves after it was posted.
+            if posted.signature != _reminder_signature(event):
+                await self.storage.save_post(
+                    guild.id, KIND_FIGHT_DAY, key, posted.channel_id, posted.message_id,
+                    signature=_reminder_signature(event),
+                )
             return
-        if await self.storage.get_post(guild.id, KIND_FIGHT_DAY, key) is not None:
+        if not timedelta(0) < main_card - now <= FIGHT_DAY_NOTICE:
             return
 
         changed: list[tuple[str, str]] = []
@@ -626,10 +664,36 @@ class ChannelPublisher:
         except discord.HTTPException as exc:
             log.warning("Fight day reminder failed in #%s: %r", channel.name, exc)
             return
-        # Remembered so it can be taken down when the first fight starts.
+        # Remembered, with when the first fight starts, so the live loop can
+        # take it down on the minute without asking ESPN about the card.
         await self.storage.save_post(
-            guild.id, KIND_FIGHT_DAY, key, channel.id, message.id, signature="fight-day"
+            guild.id, KIND_FIGHT_DAY, key, channel.id, message.id, signature=_reminder_signature(event)
         )
+
+    async def take_down_started_reminders(
+        self, guild: discord.Guild, settings: GuildSettings, now: datetime
+    ) -> int:
+        """Delete fight-day reminders whose card's first fight has started.
+
+        Called on every live tick, so a reminder comes down within seconds of
+        the early prelims rather than on the next board pass, which can be
+        minutes later. Reads only the database."""
+        due = [
+            key
+            for key, post in (await self.storage.posts_of_kind(guild.id, KIND_FIGHT_DAY)).items()
+            if (ends := _reminder_ends(post.signature)) is not None and now >= ends
+        ]
+        if not due:
+            return 0  # the usual case, and it never touches Discord
+        channel = self._channel(guild, settings.pickem_channel_id)
+        if channel is None:
+            return 0
+        removed = 0
+        for key in due:
+            async with self._lock(guild.id):
+                await self._remove_post(guild, channel, KIND_FIGHT_DAY, key, PublishResult())
+            removed += 1
+        return removed
 
     async def _pickem_card_leaderboard(
         self,

@@ -8,12 +8,14 @@ an upstream that has gone down comes back on its own.
 
 from __future__ import annotations
 
+import math
+import sys
 from datetime import date
 
 import discord
 
-from ..util import truncate
-from .common import UFC_RED, stamp
+from ..util import format_duration, resident_memory_mb, truncate
+from .common import UFC_RED, plural, stamp
 
 WORKING_RED = discord.Colour.from_str("#2ECC71")
 
@@ -103,3 +105,78 @@ def api_restored_embed(hours: float) -> discord.Embed:
             ),
         )
     )
+
+
+def server_embed(bot, *, answered_ms: float) -> discord.Embed:
+    """``/ufc server``: connection, memory and what the data and model are doing.
+
+    ``answered_ms`` is how long the bot took to start answering, measured by the
+    command around its own reply; the gateway figure says how far away Discord is.
+    """
+    gateway = bot.latency
+    up = (discord.utils.utcnow() - bot.started_at).total_seconds()
+    memory = resident_memory_mb()
+
+    embed = discord.Embed(
+        title=bot.user.display_name if bot.user else "Bot",
+        description=f"Online for **{format_duration(up)}** \u00b7 since "
+        f"{discord.utils.format_dt(bot.started_at, 'f')}",
+        colour=UFC_RED,
+    )
+    if bot.user:
+        embed.set_thumbnail(url=bot.user.display_avatar.url)
+
+    embed.add_field(
+        name="Connection",
+        value="\n".join(
+            [
+                "Gateway \u2014" if math.isnan(gateway) else f"Gateway **{gateway * 1000:.0f}ms**",
+                f"Response **{answered_ms:.0f}ms**",
+                f"Serving {plural(len(bot.guilds), 'server')}",
+            ]
+        ),
+        inline=True,
+    )
+
+    # Broken down, because "129 MB" on its own says nothing about whether a
+    # cache has misbehaved or the heap has simply not been handed back.
+    http = bot.http_client
+    health = [
+        f"Memory **{memory:,.0f} MB**" if memory is not None else "Memory \u2014",
+        f"Cache {http.cache_bytes / 1024 / 1024:.1f} MB \u00b7 {http.cache_documents} docs",
+        f"Faces {bot.images.held_bytes / 1024 / 1024:.1f} MB \u00b7 {bot.data.fighters_cached} fighters",
+    ]
+    stats = bot.stats
+    if bot.config.enable_predictions:
+        newest = stats.careers.newest_event if stats.careers else None
+        if not stats.can_predict:
+            health.append("Model **not loaded**")
+        elif newest:
+            health.append(f"Fights to **{newest:%b %d}**")
+            health.append("Ratings **up to date**" if not stats.is_behind else "Ratings **behind**")
+        else:
+            health.append("Model **ready**")
+        # Whether the professional careers are here, because without them the
+        # bot looks identical from the outside and is measurably worse: the
+        # two graph features go constant and no debut can be called at all.
+        # It shipped that way once and took half an hour of log-reading to
+        # notice, which is what this line is for.
+        if stats.careers is not None:
+            fights = stats.careers.professional_fights
+            health.append(
+                f"Careers **{fights:,}** fights"
+                if fights
+                else "Careers **missing** · run python -m ufcbot.tools.careers"
+            )
+    embed.add_field(name="Health", value="\n".join(health), inline=True)
+
+    if "pandas" in sys.modules:
+        # Training normally runs in a subprocess that exits and gives its
+        # memory back. Where spawning is unavailable it falls back to this
+        # process, and what it loads there stays for the life of the bot.
+        embed.add_field(
+            name="\u26a0\ufe0f Heads up",
+            value="Training ran in this process. A restart gives back about 150 MB.",
+            inline=False,
+        )
+    return stamp(embed)

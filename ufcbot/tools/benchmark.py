@@ -1,7 +1,7 @@
 """Score the winner model against the sportsbook, not against a baseline.
 
-Run with:  python benchmark.py
-           python benchmark.py --from 2024 --block 10
+Run with:  python -m ufcbot.tools.benchmark
+           python -m ufcbot.tools.benchmark --from 2024 --block 10
 
 Every other evaluation in this project asks whether one version of the model
 beats another. This asks the only question with an outside answer in it: does
@@ -9,8 +9,8 @@ the model know anything the market does not? The market is thousands of people
 with money at stake, so what comes back is a ceiling made of something other
 than our own opinion.
 
-Needs ``python odds.py`` to have run. Reads the same dataset and builds the same
-design matrix as ``evaluate.py``, under the same rolling-origin protocol: every
+Needs ``python -m ufcbot.tools.odds`` to have run. Reads the same dataset and builds the same
+design matrix as ``evaluate``, under the same rolling-origin protocol: every
 event scored once by a model fitted only on fights before it, and the
 hyperparameters for a block chosen on a slice the block never joins.
 
@@ -62,13 +62,13 @@ from pathlib import Path
 import numpy as np
 from dotenv import load_dotenv
 
-from odds import ODDS_FILE, PRE_FIGHT
+from .odds import ODDS_FILE, PRE_FIGHT
 
 # One Elo K, the one the model ships with. This used to build a matrix at each of
 # 32, 64 and 128 by setting ELO_K -- the boards' learning rate, not the model's
 # -- so the three came out identical, every walk was the K=128 model whatever it
 # reported choosing, and the build took three times as long. The figures above
-# are that model's. Which K to ship is evaluate.py's question; this one asks
+# are that model's. Which K to ship is evaluate's question; this one asks
 # what the model that ships is worth against the price.
 C_VALUES = (0.005, 0.02, 0.08)
 STAKE = 100.0
@@ -340,7 +340,7 @@ def main(start_year: int, block: int) -> int:
     data_dir = Path(os.getenv("DATA_DIR", "data"))
     path = data_dir / ODDS_FILE
     if not path.exists():
-        print(f"No {path}. Run `python odds.py` first.")
+        print(f"No {path}. Run `python -m ufcbot.tools.odds` first.")
         return 1
     archive = json.loads(path.read_text(encoding="utf-8"))
     print(f"{len(archive)} priced bouts in {path}")

@@ -15,9 +15,10 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
 
 from ..models import Bout, Event
-from ..records import PickemRecord, PredictionRecord
+from ..records import PickemBout, PickemRecord, PickemVoid, PredictionRecord
 from ..sources.espn import UFCData
 from ..storage import Storage
 from ..util import format_odds, normalise
@@ -333,3 +334,108 @@ class PickemService:
         if changed:
             log.info("Rescored %d pick'em picks", changed)
         return changed
+
+    # -- admin voids ----------------------------------------------------------------
+
+    async def find_bouts(self, guild_id: int, query: str, *, limit: int = 25) -> list[PickemBout]:
+        """Fights picked on in this guild that match ``query``, most recent first.
+
+        Forgiving, because it is typed by a person: every word has to match a
+        word of either fighter's name or the card, but a word that is nearly
+        right counts ("stevenson" finds Gable Steveson). An exact bout id, which
+        is what autocomplete hands back, matches only that fight."""
+        bouts = await self.storage.pickem_bouts(guild_id, limit=VOID_SEARCH)
+        exact = [bout for bout in bouts if bout.bout_id == query.strip()]
+        if exact:
+            return exact
+        words = normalise(query).split()
+        # Exact matches first, then the near misses, each most recent first, so
+        # a name typed right is never beaten by a newer fight it only resembles.
+        exact = [bout for bout in bouts if _matches(words, bout, fuzzy=False)]
+        close = [bout for bout in bouts if bout not in exact and _matches(words, bout, fuzzy=True)]
+        return (exact + close)[:limit]
+
+    async def void_bout(self, guild_id: int, bout: PickemBout, *, by: int, undo: bool = False) -> VoidResult:
+        """Void one fight's picks in a guild, or put them back.
+
+        Only once the fight has locked: before then members can still change
+        their picks, and a fight that comes off a card is voided on its own."""
+        if undo:
+            if not bout.voided:
+                return VoidResult(False, f"{bout.matchup} isn't voided, so there is nothing to put back.")
+            outcome = await self.storage.restore_pickem_bout(guild_id, bout.bout_id)
+        else:
+            if bout.voided:
+                return VoidResult(False, f"{bout.matchup} is already voided. Run it with `undo: True` to put the points back.")
+            if bout.locks_at > self.now():
+                return VoidResult(
+                    False,
+                    f"{bout.matchup} hasn't locked yet, so picks on it can still change. "
+                    "If it comes off the card, pick'em voids it on its own.",
+                )
+            outcome = await self.storage.void_pickem_bout(guild_id, bout.bout_id, voided_by=by)
+        if outcome is None:  # changed between the lookup and now
+            return VoidResult(False, f"Nothing changed on {bout.matchup}.")
+        log.info(
+            "%s %s (%s) in guild %s for user %s: %d picks, %+d won, %+d lost",
+            "Restored" if undo else "Voided", bout.matchup, bout.bout_id, guild_id, by,
+            outcome.picks, outcome.won_points, outcome.lost_points,
+        )
+        return VoidResult(True, void_message(bout, outcome, undo=undo), outcome)
+
+
+# How many of a guild's most recent picked fights a void search looks through.
+# Far more than anyone scrolls back, and one query against an indexed table.
+VOID_SEARCH = 500
+
+
+@dataclass(slots=True)
+class VoidResult:
+    ok: bool
+    message: str
+    outcome: PickemVoid | None = None
+
+
+def _matches(words: list[str], bout: PickemBout, *, fuzzy: bool) -> bool:
+    haystack = normalise(f"{bout.fighters[0]} {bout.fighters[1]} {bout.event_name}").split()
+
+    def hit(word: str, hay: str) -> bool:
+        if word in hay:
+            return True
+        return fuzzy and len(word) >= 5 and SequenceMatcher(None, word, hay).ratio() >= 0.88
+
+    return all(any(hit(word, hay) for hay in haystack) for word in words)
+
+
+def bout_label(bout: PickemBout) -> str:
+    """How a fight reads in the void command's autocomplete."""
+    card = bout.event_name.split(":")[0]
+    label = f"{bout.matchup} · {card} · {bout.event_start:%b %d, %Y} · {bout.picks} pick{'s' * (bout.picks != 1)}"
+    return label + " · voided" if bout.voided else label
+
+
+def void_message(bout: PickemBout, outcome: PickemVoid, *, undo: bool) -> str:
+    where = f"**{bout.matchup}** ({bout.event_name}, {bout.event_start:%b %d, %Y})"
+    parts = []
+    if outcome.wins:
+        parts.append(
+            f"{outcome.wins} right pick{'s' * (outcome.wins != 1)} "
+            f"{'get back' if undo else 'lose'} {outcome.won_points:,} points"
+        )
+    if outcome.losses:
+        parts.append(
+            f"{outcome.losses} wrong pick{'s' * (outcome.losses != 1)} "
+            + (f"lose {-outcome.lost_points:,} points again" if undo else f"get back {-outcome.lost_points:,} points")
+        )
+    if outcome.pending:
+        parts.append(
+            f"{outcome.pending} ungraded pick{'s' * (outcome.pending != 1)} "
+            f"{'go back to waiting for a result' if undo else 'will never be scored'}"
+        )
+    detail = "; ".join(parts) if parts else "none of them had scored anything"
+    if undo:
+        return f"Restored {where}. {outcome.picks} picks score what they did before: {detail}."
+    return (
+        f"Voided {where}. {outcome.picks} picks now score 0: {detail}. "
+        "Run it again with `undo: True` to put the points back."
+    )

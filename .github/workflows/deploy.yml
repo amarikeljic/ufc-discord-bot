@@ -12,59 +12,111 @@ concurrency:
   group: deploy
   cancel-in-progress: false
 
+env:
+  DATA: /home/amar/ufc-discord-bot/data
+  ENV_FILE: /home/amar/ufc-discord-bot/.env
+
 jobs:
   deploy:
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
 
-      # Before the build, because a push to main is the deploy and until now a red
-      # suite shipped exactly like a green one.
+      # Before the build, because a push to main is the deploy and a red suite
+      # must not ship.
       #
       # In a container, on the same base image the bot ships on, rather than in a
-      # virtualenv on the runner. The runner is somebody's server: it is known to
-      # have Docker, because the next step builds an image with it, where assuming
-      # a python3 that can make a venv would turn one missing apt package into a
-      # deploy that cannot run at all. The pip cache is a named volume, so numpy
-      # and scikit-learn are fetched once rather than once a push.
+      # virtualenv on the runner, so the runner only needs Docker. The base is
+      # pulled first so the tests run on the image the build is about to use.
+      # The pip cache is a named volume, so numpy and scikit-learn are fetched
+      # once rather than once a push.
       #
-      # It writes nothing into the checkout. The container is root and the
-      # checkout is the runner's, so a .pytest_cache or a __pycache__ left behind
-      # belongs to root, and the next run's actions/checkout cannot clean it --
-      # which fails a deploy days later for no reason anybody would connect to
-      # this step.
-      - name: Run the tests
+      # It writes nothing into the checkout: the container is root and the
+      # checkout is the runner's, so a .pytest_cache, __pycache__ or .ruff_cache
+      # left behind would belong to root and the next checkout could not clean
+      # it. Hence the cache flags on both pytest and ruff.
+      - name: Lint and run the tests
         run: |
+          docker pull -q python:3.13-slim
           docker run --rm \
             -v "$PWD":/src \
             -w /src \
             -v ufcbot-pip-cache:/root/.cache/pip \
             -e PYTHONDONTWRITEBYTECODE=1 \
             python:3.13-slim \
-            sh -ec 'pip install --quiet -r requirements-dev.txt
+            sh -ec 'pip install --quiet --root-user-action=ignore -r requirements-dev.txt
+                    ruff check --no-cache .
                     python -m pytest -q -p no:cacheprovider'
 
+      # --pull fetches a fresh python:3.13-slim each time, so security fixes in
+      # the base image reach the bot on the next deploy instead of never.
       - name: Build the image
-        run: docker build -t ufc-discord-bot .
+        run: docker build --pull --label "org.opencontainers.image.revision=$GITHUB_SHA" -t ufc-discord-bot:new .
 
-      - name: Stop the running container
+      # The image the bot is running now is kept as :previous, so a deploy that
+      # fails its health check can put it straight back.
+      - name: Swap in the new container, rolling back if it does not come up
         run: |
-          docker stop ufc-discord-bot || true
-          docker rm ufc-discord-bot || true
+          set -u
+          start() {
+            # On a Docker network of its own name, so Homepage's container can
+            # join it and read the dashboard summary at
+            # http://ufc-discord-bot:8788/api/summary. The port is published to
+            # this machine's loopback only, for `curl` from the server, never to
+            # the LAN. As uid 1000, which owns the data directory on the host,
+            # rather than as root, and unable to gain privileges it starts
+            # without: the bot needs neither.
+            docker network create ufc-discord-bot >/dev/null 2>&1 || true
+            docker run -d \
+              --name ufc-discord-bot \
+              --restart=always \
+              --user 1000:1000 \
+              --security-opt no-new-privileges:true \
+              --network ufc-discord-bot \
+              -p 127.0.0.1:8788:8788 \
+              --env-file "$ENV_FILE" \
+              -v "$DATA":/app/data \
+              "$1"
+          }
+          healthy() {
+            # Up means the token was accepted, the database opened and the
+            # status server is answering; all three happen before Discord's
+            # gateway does, so 90 seconds is generous.
+            for _ in $(seq 1 45); do
+              sleep 2
+              [ "$(docker inspect -f '{{.State.Running}}' ufc-discord-bot 2>/dev/null)" = true ] || return 1
+              curl -fsS -o /dev/null http://127.0.0.1:8788/healthz && return 0
+            done
+            return 1
+          }
+          remove() {
+            docker stop ufc-discord-bot >/dev/null 2>&1 || true
+            docker rm ufc-discord-bot >/dev/null 2>&1 || true
+          }
 
-      # On a Docker network of its own name, the way the Whale Watcher is on
-      # `whale-watcher`, so Homepage's container can join it and read the
-      # dashboard summary at http://ufc-discord-bot:8788/api/summary. Joining a
-      # network publishes nothing; the port is published to this machine's
-      # loopback only, for `curl` from the server, and never to the LAN.
-      - name: Start the new container
-        run: |
-          docker network create ufc-discord-bot >/dev/null 2>&1 || true
-          docker run -d \
-            --name ufc-discord-bot \
-            --restart=always \
-            --network ufc-discord-bot \
-            -p 127.0.0.1:8788:8788 \
-            --env-file /home/amar/ufc-discord-bot/.env \
-            -v /home/amar/ufc-discord-bot/data:/app/data \
-            ufc-discord-bot
+          if docker image inspect ufc-discord-bot:latest >/dev/null 2>&1; then
+            docker tag ufc-discord-bot:latest ufc-discord-bot:previous
+          fi
+          remove
+
+          # The container used to run as root, so files it made in the data
+          # directory are root's. Handed to uid 1000 while nothing is running;
+          # once everything is 1000's this changes nothing.
+          docker run --rm --user 0 --entrypoint chown -v "$DATA":/app/data ufc-discord-bot:new -R 1000:1000 /app/data
+
+          start ufc-discord-bot:new
+          if healthy; then
+            docker tag ufc-discord-bot:new ufc-discord-bot:latest
+            echo "Deployed $GITHUB_SHA"
+            exit 0
+          fi
+
+          echo "::error::The new container did not come up. Its last log lines:"
+          docker logs --tail 80 ufc-discord-bot || true
+          remove
+          if docker image inspect ufc-discord-bot:previous >/dev/null 2>&1; then
+            echo "Rolling back to the image that was running before."
+            start ufc-discord-bot:previous
+            healthy && echo "The previous image is back up." || echo "::error::The previous image did not come up either."
+          fi
+          exit 1

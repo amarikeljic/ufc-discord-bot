@@ -11,12 +11,13 @@ RUN apt-get update \
 WORKDIR /app
 
 # Requirements first, so a code change does not reinstall the dependency layer.
-COPY requirements.txt .
+COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# careers.py too: it fills the professional-career cache the model trains on,
-# and it has to be runnable in the container that owns the data directory.
-COPY bot.py train.py careers.py ./
+# The hand-run jobs (train, careers and the rest) are inside the package, under
+# ufcbot/tools, so they come along with it and run in the container that owns
+# the data directory: docker exec ufc-discord-bot python -m ufcbot.tools.careers
+COPY bot.py ./
 COPY ufcbot ./ufcbot
 
 # Logs go straight to `docker logs` rather than sitting in a buffer, which

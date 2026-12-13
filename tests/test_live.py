@@ -325,3 +325,182 @@ async def test_a_finish_is_not_chased_for_cards(storage):
         await coverage.tick([channel])
 
     assert espn.asked_for_cards == 1 and len(channel.sent) == 1 and channel.edits == []
+
+
+# -- a thread per card ---------------------------------------------------------------
+
+def _response(status: int):
+    return type("Response", (), {"status": status, "reason": "", "headers": {}})()
+
+
+def _gone() -> discord.NotFound:
+    return discord.NotFound(_response(404), {"code": 10003, "message": "Unknown Channel"})
+
+
+_ids = iter(range(10_000, 99_999))
+
+
+class Posted:
+    def __init__(self, channel, message_id: int) -> None:
+        self.channel, self.id = channel, message_id
+
+    async def create_thread(self, *, name: str, auto_archive_duration: int):
+        channel = self.channel
+        if channel.refuse_threads:
+            raise discord.Forbidden(_response(403), {"code": 50013, "message": "Missing Permissions"})
+        thread = Thread(next(_ids), name, channel)
+        channel.guild.threads[thread.id] = thread
+        return thread
+
+    async def edit(self, **kwargs) -> None:
+        self.channel.edits.append((self.id, kwargs["embed"]))
+
+
+class Guild:
+    def __init__(self) -> None:
+        self.id, self.me = 1, object()
+        self.threads: dict[int, Thread] = {}
+
+    def get_thread(self, thread_id: int):
+        return self.threads.get(thread_id)
+
+    async def fetch_channel(self, thread_id: int):
+        raise _gone()
+
+
+class TextChannel(discord.TextChannel):
+    """A live channel that can open threads, standing in for Discord's."""
+
+    def __init__(self, guild: Guild, *, can_thread: bool = True, refuse_threads: bool = False) -> None:
+        self.id, self.name, self.guild = 700, "live", guild
+        self.can_thread, self.refuse_threads = can_thread, refuse_threads
+        self.sent: list[discord.Embed] = []
+        self.edits: list[tuple[int, discord.Embed]] = []
+
+    def permissions_for(self, member):
+        return discord.Permissions(
+            send_messages=True, embed_links=True,
+            create_public_threads=self.can_thread, send_messages_in_threads=self.can_thread,
+        )
+
+    async def send(self, **kwargs) -> Posted:
+        self.sent.append(kwargs["embed"])
+        return Posted(self, next(_ids))
+
+    def get_partial_message(self, message_id: int) -> Posted:
+        return Posted(self, message_id)
+
+
+class Thread(discord.Thread):
+    parent = None  # shadows the property, which would ask the guild cache
+
+    def __init__(self, thread_id: int, name: str, parent: TextChannel) -> None:
+        self.id, self.name, self.guild, self.parent = thread_id, name, parent.guild, parent
+        self.gone = False
+        self.sent: list[discord.Embed] = []
+        self.edits: list[tuple[int, discord.Embed]] = []
+
+    async def send(self, **kwargs) -> Posted:
+        if self.gone:
+            raise _gone()
+        self.sent.append(kwargs["embed"])
+        return Posted(self, next(_ids))
+
+    def get_partial_message(self, message_id: int) -> Posted:
+        return Posted(self, message_id)
+
+
+class FightNight(FinishedCard):
+    """A card with the fight walking out, then going the distance."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.finished = self.plays
+        self.plays = [{"type": "Fight Start", "period": 1, "wallclock": NOW - timedelta(minutes=20)}]
+
+    async def load_fight_stats(self, bout, **kwargs):
+        return {DOBER.id: {"sigStrikesLanded": 10.0}, DUNCAN.id: {"sigStrikesLanded": 14.0}}
+
+
+def titles(embeds: list[discord.Embed]) -> list[str]:
+    return [embed.title for embed in embeds]
+
+
+async def test_a_card_gets_one_thread_with_everything_and_results_also_go_in_the_channel(storage):
+    espn, guild = FightNight(), Guild()
+    channel = TextChannel(guild)
+    clock = {"now": NOW}
+    coverage = LiveCoverage(espn, storage, clock=lambda: clock["now"])
+
+    await coverage.tick([channel])
+    (thread,) = guild.threads.values()
+    assert titles(channel.sent) == ["🔴 UFC 334 is live"], "the header the thread hangs off, and nothing else"
+    assert thread.name == "UFC 334 · Live" and thread.parent is channel
+    assert titles(thread.sent) == ["Up next: Drew Dober vs. Chris Duncan"]
+
+    # A restart between fights: the new process finds the same thread.
+    espn.plays = espn.finished
+    coverage = LiveCoverage(espn, storage, clock=lambda: clock["now"])
+    await coverage.tick([channel])
+
+    assert len(guild.threads) == 1
+    assert len(thread.sent) == 5 and thread.sent[-1].title == "Chris Duncan def. Drew Dober", "walkout, 3 rounds, result"
+    assert titles(channel.sent) == ["🔴 UFC 334 is live", "Chris Duncan def. Drew Dober"]
+
+
+async def test_the_scorecards_are_added_to_the_result_in_the_thread_and_the_channel(storage):
+    espn, guild = FinishedCard(), Guild()
+    channel = TextChannel(guild)
+    clock = {"now": NOW}
+    coverage = LiveCoverage(espn, storage, clock=lambda: clock["now"])
+    await coverage.tick([channel])
+    (thread,) = guild.threads.values()
+
+    espn.cards = split()
+    clock["now"] += timedelta(minutes=4)
+    await coverage.tick([channel])
+
+    assert len(channel.edits) == 1 and len(thread.edits) == 1
+    assert thread.edits[0][1].fields[0].name == SCORECARDS
+
+
+async def test_a_thread_discord_refuses_leaves_the_card_in_the_channel_with_one_header(storage):
+    espn, guild = FightNight(), Guild()
+    channel = TextChannel(guild, refuse_threads=True)
+    clock = {"now": NOW}
+    coverage = LiveCoverage(espn, storage, clock=lambda: clock["now"])
+
+    await coverage.tick([channel])
+    espn.plays = espn.finished
+    await LiveCoverage(espn, storage, clock=lambda: clock["now"]).tick([channel])
+
+    assert titles(channel.sent).count("🔴 UFC 334 is live") == 1, "not posted again for every fight"
+    assert len(channel.sent) == 6 and channel.sent[-1].title == "Chris Duncan def. Drew Dober"
+    assert await storage.live_thread(channel.id, espn.event.id) == live_module.NO_THREAD
+
+
+async def test_without_the_thread_permission_the_card_is_covered_in_the_channel(storage):
+    espn, guild = FightNight(), Guild()
+    channel = TextChannel(guild, can_thread=False)
+    await LiveCoverage(espn, storage, clock=lambda: NOW).tick([channel])
+
+    assert titles(channel.sent) == ["Up next: Drew Dober vs. Chris Duncan"] and not guild.threads
+    assert await storage.live_thread(channel.id, espn.event.id) is None, "tried again once it is granted"
+
+
+async def test_a_thread_deleted_mid_card_hands_its_posts_to_the_channel(storage):
+    espn, guild = FightNight(), Guild()
+    channel = TextChannel(guild)
+    clock = {"now": NOW}
+    coverage = LiveCoverage(espn, storage, clock=lambda: clock["now"])
+    await coverage.tick([channel])
+    (thread,) = guild.threads.values()
+
+    thread.gone = True
+    espn.plays = espn.finished
+    await coverage.tick([channel])
+
+    assert len(thread.sent) == 1
+    # Nothing lost: the header, then three rounds and the result, posted once each.
+    assert len(channel.sent) == 5 and channel.sent[-1].title == "Chris Duncan def. Drew Dober"
+    assert len(guild.threads) == 1, "no new thread mid-card; the rest of it stays in the channel"

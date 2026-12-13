@@ -195,8 +195,8 @@ def refresh(data_dir: str, model_dir: str, *, force_retrain: bool = False, downl
     """Bring the dataset, career totals and model up to date. Blocking; no bot state involved."""
     # Imported here rather than at module scope so that merely importing this
     # module, which the bot does to read the file formats, costs nothing.
-    from . import dataset as ds
     from ..util import normalise
+    from . import dataset as ds
     from . import graph
     from .career import build_history
     from .model import train

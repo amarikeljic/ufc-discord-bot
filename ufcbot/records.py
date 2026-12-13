@@ -22,7 +22,11 @@ class GuildSettings:
     duration_minutes: int = 240
     start_anchor: str = "main_card"
     include_contender_series: bool = False
-    announce_channel_id: int | None = None
+    news_channel_id: int | None = None
+    """Card changes, ratings moves, card recaps and the bot's own warnings.
+
+    Stored in the ``announce_channel_id`` column, its name from when it was a
+    calendar setting."""
     predictions_channel_id: int | None = None
     schedule_channel_id: int | None = None
     tracking_since: date | None = None
@@ -35,6 +39,7 @@ class GuildSettings:
     def has_channels(self) -> bool:
         return any(
             (
+                self.news_channel_id,
                 self.predictions_channel_id,
                 self.schedule_channel_id,
                 self.live_channel_id,
@@ -183,6 +188,40 @@ class PickemSummary:
     def win_rate(self) -> float:
         settled = self.wins + self.losses
         return self.wins / settled if settled else 0.0
+
+
+@dataclass(slots=True)
+class PickemBout:
+    """One fight members picked on in a guild, for choosing a fight to void."""
+
+    bout_id: str
+    espn_event_id: str
+    event_name: str
+    event_start: datetime
+    fighters: tuple[str, str]
+    picks: int
+    locks_at: datetime
+    voided: bool
+    """Voided by an admin, and so able to be put back."""
+
+    @property
+    def matchup(self) -> str:
+        return f"{self.fighters[0]} vs {self.fighters[1]}"
+
+
+@dataclass(slots=True)
+class PickemVoid:
+    """What voiding (or restoring) a fight did to the points on it."""
+
+    picks: int
+    wins: int
+    """Picks that had been right, and the points they had scored."""
+    won_points: int
+    losses: int
+    """Picks that had been wrong, and the points they had cost."""
+    lost_points: int
+    pending: int
+    """Picks not graded yet."""
 
 
 @dataclass(slots=True)

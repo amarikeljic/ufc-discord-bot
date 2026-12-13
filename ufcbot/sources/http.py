@@ -226,6 +226,14 @@ class HttpClient:
             if not future.done():
                 future.set_exception(exc)
             raise
+        except BaseException:
+            # The caller that made the request was cancelled. Anyone who joined
+            # it is still waiting on the future, and nothing else will ever
+            # resolve it, so they are told it failed rather than left hanging.
+            # Not noted against the host: it never got to answer.
+            if not future.done():
+                future.set_exception(HttpError(f"Request for {url} was cancelled"))
+            raise
         else:
             self._note(url, answered=True)
             if store:
@@ -235,6 +243,15 @@ class HttpClient:
             return payload
         finally:
             self._inflight.pop(key, None)
+
+    @property
+    def cache_bytes(self) -> int:
+        """Bytes of response body the cache is holding."""
+        return self._held
+
+    @property
+    def cache_documents(self) -> int:
+        return len(self._cache)
 
     # -- how the other end is doing ------------------------------------------
 

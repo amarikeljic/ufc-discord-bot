@@ -7,7 +7,7 @@ pages, and the title goes on the first and the provenance on the last.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date
 
 import discord
 
@@ -44,21 +44,14 @@ def pages(text: str, limit: int = PAGE) -> list[str]:
 
 
 def status_line(result: Breakdown) -> str:
-    """What the footer says about when this was built and checked."""
-    built = f"Built {result.written_at:%b %d}"
-    review = result.last_review
-    if review is None:
-        return f"{built} from data through {result.data_through or 'the latest card'}"
-    try:
-        when = f"{datetime.fromisoformat(review.at):%b %d}"
-    except ValueError:
-        when = review.at[:10]
-    if review.rewritten:
-        return f"{built} · rechecked {when}: new results moved the pick"
-    if not review.issues:
-        return f"{built} · rechecked {when}: nothing had changed"
-    n = len(review.issues)
-    return f"{built} · rechecked {when}: {n} {'section' if n == 1 else 'sections'} updated"
+    """What the footer says about the data the breakdown was built from."""
+    if result.fought_on:
+        fought = date.fromisoformat(result.fought_on)
+        text = f"As it stood the day before the fight on {fought:%b} {fought.day}, with the result added"
+        if not result.model_pick_kept:
+            text += " · the model's pick from before the card was not on record, so the arguments made the pick"
+        return text
+    return f"Built from data through {result.data_through or 'the latest card'}"
 
 
 def breakdown_embeds(result: Breakdown) -> list[list[discord.Embed]]:
@@ -72,9 +65,7 @@ def breakdown_embeds(result: Breakdown) -> list[list[discord.Embed]]:
         embeds.append(embed)
     if not embeds:
         embeds.append(discord.Embed(colour=UFC_RED, title=title, description="(The breakdown came out empty.)"))
-    embeds[-1].set_footer(
-        text=f"{status_line(result)} · from UFC stats and the bot's model · not betting advice"
-    )
+    embeds[-1].set_footer(text=status_line(result))
     stamp(embeds[-1])
 
     messages: list[list[discord.Embed]] = [[]]

@@ -161,7 +161,7 @@ def test_division_names_do_not_swallow_each_other():
 
 # -- posting it ----------------------------------------------------------------
 
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
 
 from ufcbot.breakdown.service import Breakdown, BreakdownService  # noqa: E402
 from ufcbot.embeds.breakdown import MESSAGE, PAGE, breakdown_embeds, pages  # noqa: E402
@@ -194,42 +194,22 @@ def test_a_long_breakdown_spreads_over_messages_that_discord_accepts():
         assert sum(len(e) for e in embeds) <= MESSAGE
         assert len(embeds) <= 10
     assert messages[0][0].title == "🧠 Ann Able vs Bea Best"
-    assert "not betting advice" in messages[-1][-1].footer.text
+    assert messages[-1][-1].footer.text.startswith("Built ")
+    assert "betting" not in messages[-1][-1].footer.text
 
 
-async def test_the_same_matchup_is_built_once_either_way_round(tmp_path):
+async def test_a_breakdown_is_built_fresh_and_nothing_is_saved(tmp_path):
     card(tmp_path)
     service = BreakdownService(tmp_path)
 
     first = await service.breakdown("Ann Able", "Bea Best")
-    again = await service.breakdown("Bea Best", "Ann Able")
+    again = await service.breakdown("Ann Able", "Dee Debut")
+    third = await service.breakdown("Ann Able", "Dee Debut")
 
-    assert not first.cached and again.cached
-    assert again.text == first.text
-    assert len(list((tmp_path / "breakdowns").glob("*.json"))) == 1
-
-
-async def test_two_requests_at_once_build_it_once(tmp_path):
-    import asyncio
-
-    card(tmp_path)
-    service = BreakdownService(tmp_path)
-    built = 0
-    plain = service._build
-
-    def counted(*args):
-        nonlocal built
-        built += 1
-        return plain(*args)
-
-    service._build = counted
-    one, two = await asyncio.gather(
-        service.breakdown("Ann Able", "Bea Best"),
-        service.breakdown("Bea Best", "Ann Able"),
-    )
-
-    assert built == 1
-    assert one.text == two.text
+    assert again.text == third.text and again.fought_on is None
+    assert again.data_through == "2026-06-01"
+    assert first.fought_on == "2026-01-10"  # they have fought: the one from before, with the result
+    assert not (tmp_path / "breakdowns").exists()
 
 
 # -- the outline and the check -----------------------------------------------------
@@ -293,7 +273,7 @@ def test_a_womens_fight_is_written_about_as_women(tmp_path):
     assert not re.search(r"\b(he|his|him|himself)\b", text, re.I)
 
 
-# -- the audit a saved breakdown gets --------------------------------------------
+# -- the audit ---------------------------------------------------------------------
 
 
 def test_a_number_beside_the_wrong_opponent_is_caught():
@@ -331,72 +311,15 @@ def test_script_habits_are_flagged():
     assert any("let's" in i for i in issues) and any('"!"' in i for i in issues)
 
 
-# -- saved breakdowns ------------------------------------------------------------
-
-
-async def test_a_repeat_request_is_checked_once_against_the_data(tmp_path):
-    card(tmp_path)
-    service = BreakdownService(tmp_path)
-    first = await service.breakdown("Ann Able", "Bea Best")
-    assert not first.reviewed
-
-    again = await service.breakdown("Bea Best", "Ann Able")
-    assert again.reviewed and again.last_review.issues == [] and not again.last_review.rewritten
-    assert again.text == first.text
-
-    third = await service.breakdown("Ann Able", "Bea Best")
-    assert len(third.reviews) == 1  # same data: not checked twice
-
-
-async def test_a_check_says_which_facts_moved(tmp_path):
-    import json
-
-    card(tmp_path)
-    service = BreakdownService(tmp_path)
-    first = await service.breakdown("Ann Able", "Bea Best")
-    path = service.path_for("Ann Able", "Bea Best")
-    payload = json.loads(path.read_text())
-    key = next(k for k in payload["facts"] if k.startswith("overview.record"))
-    payload["facts"][key] = "An older sentence."
-    payload["facts"]["pick.gone.e0"] = "A fact that no longer applies."
-    path.write_text(json.dumps(payload))
-
-    checked = await service.breakdown("Ann Able", "Bea Best")
-
-    assert "Overview: 1 updated sentence." in checked.last_review.issues
-    assert any(c.endswith("1 removed sentence.") for c in checked.last_review.issues)
-    assert checked.text == first.text
-    assert checked.facts == first.facts
-
-
-async def test_a_pick_that_moved_is_recorded(tmp_path):
-    import json
-
-    card(tmp_path)
-    service = BreakdownService(tmp_path)
-    first = await service.breakdown("Ann Able", "Bea Best")
-    path = service.path_for("Ann Able", "Bea Best")
-    payload = json.loads(path.read_text())
-    payload["pick"] = "Somebody Else by KO/TKO, round 1"
-    path.write_text(json.dumps(payload))
-
-    checked = await service.breakdown("Ann Able", "Bea Best")
-
-    assert checked.pick == first.pick and checked.text == first.text
-    assert checked.last_review.rewritten
-    assert checked.last_review.issues[0].startswith("New results moved the pick from Somebody Else")
-
-
-def test_the_footer_says_when_it_was_built_and_checked():
-    from ufcbot.breakdown.service import Review
+def test_the_footer_says_what_data_it_was_built_from():
     from ufcbot.embeds.breakdown import status_line
 
-    result = Breakdown("A", "B", "text", datetime(2026, 12, 1, tzinfo=UTC), 1.0, data_through="2026-11-29")
-    assert status_line(result) == "Built Dec 01 from data through 2026-11-29"
-    result.reviews.append(Review(at="2026-12-08T10:00:00", issues=[], changed=False))
-    assert "rechecked Dec 08: nothing had changed" in status_line(result)
-    result.reviews.append(Review(at="2026-12-09T10:00:00", issues=["a", "b"], changed=True))
-    assert "rechecked Dec 09: 2 sections updated" in status_line(result)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert status_line(Breakdown("A", "B", "t", now, 1.0, data_through="2026-11-29")) == "Built from data through 2026-11-29"
+    after = Breakdown("A", "B", "t", now, 1.0, fought_on="2026-11-14", model_pick_kept=True)
+    assert status_line(after) == "As it stood the day before the fight on Nov 14, with the result added"
+    after.model_pick_kept = False
+    assert "the arguments made the pick" in status_line(after)
 
 
 def test_a_rematch_reports_the_first_fight_as_such(tmp_path):
@@ -490,3 +413,217 @@ def test_numbers_take_the_article_they_are_read_with():
     assert outline.article("8:55") == "an 8:55"
     assert outline.article("70-inch") == "a 70-inch"
     assert outline.article("1%") == "a 1%"
+
+
+# -- after the fight ----------------------------------------------------------------
+
+from ufcbot.breakdown import result as aftermath  # noqa: E402
+
+
+def rematch(tmp_path, *, outcome="W/L", method="KO/TKO", end_round="2", details="Punch to Head At Distance"):
+    """Ann and Bea meet again in September 2026, Ann landing more in both rounds."""
+
+    def append(path, rows):
+        with path.open("a", newline="", encoding="utf-8") as handle:
+            csv.writer(handle).writerows(rows)
+
+    append(tmp_path / record.EVENTS, [["UFC 310", "u", "September 05, 2026", "x"]])
+    append(tmp_path / record.RESULTS, [[
+        "UFC 310", "Ann Able vs. Bea Best", outcome, "Featherweight Bout", method, end_round, "3:10",
+        "3 Rnd (5-5-5)", "Ref", details, "http://f/4",
+    ]])
+    rows = []
+    for rnd in range(1, int(end_round) + 1):
+        rows.append(stat("UFC 310", "Ann Able vs. Bea Best", rnd, "Ann Able", 20, 40, kd=1 if rnd == 2 else 0))
+        rows.append(stat("UFC 310", "Ann Able vs. Bea Best", rnd, "Bea Best", 9, 30, td="1 of 6", ctrl="0:40"))
+    append(tmp_path / record.STATS, rows)
+
+
+async def test_after_they_fight_the_breakdown_is_the_one_from_before_with_the_result(tmp_path):
+    card(tmp_path)
+    service = BreakdownService(tmp_path)
+    rematch(tmp_path)
+    after = await service.breakdown("Ann Able", "Bea Best")
+
+    assert after.fought_on == "2026-09-05" and not after.model_pick_kept
+    assert after.data_through == "2026-09-04"
+    head, section = after.text.split("\n\n**After the fight**\n")
+    assert "Ann Able is 1-1 in the UFC" in head  # as the records stood before the rematch
+    assert head.endswith(f"Pick: {after.pick}")
+    assert "Bea Best beat Ann Able by decision (Jan 2026)." in head  # their first fight, as a past meeting
+    assert "Ann Able beat Bea Best by KO/TKO at 3:10 of round 2 on September 5, 2026." in section
+    assert "Round 1: significant strikes Able 20, Best 9; takedowns Best 1 of 6; control Best 0:40." in section
+    assert "Round 2: significant strikes Able 20, Best 9; Able 1 knockdown" in section
+    assert f"The pick was {after.pick}" in section
+    assert "UFC records now: Ann Able 2-1 and Bea Best 2-1. It was Bea Best's first UFC loss" in section
+
+
+async def test_a_booked_rematch_gets_a_fresh_breakdown(tmp_path):
+    from ufcbot.records import PredictionRecord
+
+    card(tmp_path)
+    rematch(tmp_path)
+    upcoming = PredictionRecord(
+        espn_event_id="next", bout_id="b", event_name="UFC 999", event_start=datetime.now(UTC) + timedelta(days=20),
+        athlete_a="1", name_a="Ann Able", athlete_b="2", name_b="Bea Best", prob_a=0.6,
+    )
+    old = PredictionRecord(
+        espn_event_id="gone", bout_id="b", event_name="UFC 305", event_start=datetime(2026, 10, 1, tzinfo=UTC),
+        athlete_a="1", name_a="Ann Able", athlete_b="2", name_b="Bea Best", prob_a=0.6,
+    )
+
+    class Storage:
+        def __init__(self, rows):
+            self.rows = rows
+
+        async def events_with_ungraded_predictions(self):
+            return {r.espn_event_id for r in self.rows}
+
+        async def predictions_for_event(self, event_id):
+            return [r for r in self.rows if r.espn_event_id == event_id]
+
+        async def graded_predictions(self, since=None):
+            return []
+
+    booked = await BreakdownService(tmp_path, storage=Storage([upcoming])).breakdown("Ann Able", "Bea Best")
+    assert booked.fought_on is None and "**After the fight**" not in booked.text
+    assert "Ann Able beat Bea Best by KO/TKO in round 2 (Sep 2026)." in booked.text
+
+    # A card that came and went without a result on record is not a booking.
+    stale = await BreakdownService(tmp_path, storage=Storage([old])).breakdown("Ann Able", "Bea Best")
+    assert stale.fought_on == "2026-09-05"
+
+
+async def test_the_post_fight_breakdown_uses_the_pick_the_bot_stored_before_the_card(tmp_path):
+    import json
+
+    from ufcbot.records import PredictionRecord
+
+    card(tmp_path)
+    rematch(tmp_path)
+    stored = PredictionRecord(
+        espn_event_id="e", bout_id="b", event_name="UFC 310", event_start=datetime(2026, 9, 5, 22, tzinfo=UTC),
+        athlete_a="2", name_a="Bea Best", athlete_b="1", name_b="Ann Able", prob_a=0.8,
+        detail_json=json.dumps({"prob_a": 0.8, "methods_a": {"dec": 0.5, "sub": 0.3}, "methods_b": {"ko": 0.15, "dec": 0.05}}),
+        graded_at=datetime(2026, 9, 6, tzinfo=UTC),
+    )
+
+    class Storage:
+        async def graded_predictions(self, since=None):
+            return [stored]
+
+    service = BreakdownService(tmp_path, storage=Storage())
+    after = await service.breakdown("Ann Able", "Bea Best")
+
+    assert after.model_pick_kept
+    assert after.pick == "Bea Best by decision"
+    assert "The bot's prediction model gives Bea Best 80% and Ann Able 20%." in after.text
+    assert "The pick was Bea Best by decision, and it was wrong: Ann Able won, and it ended by KO/TKO in round 2." in after.text
+    assert "The model had given a decision a 55% chance." in after.text
+    assert "It came the way the breakdown gave as Ann Able's likeliest way to win: by KO/TKO." in after.text
+
+
+def test_a_stored_pick_is_turned_round_to_the_requested_corner():
+    from ufcbot.breakdown.service import oriented
+    from ufcbot.records import PredictionRecord
+
+    stored = PredictionRecord(
+        espn_event_id="e", bout_id="b", event_name="x", event_start=datetime(2026, 9, 5, tzinfo=UTC),
+        athlete_a="1", name_a="Bea Best", athlete_b="2", name_b="Ann Able", prob_a=0.7,
+        detail_json='{"methods_a": {"dec": 0.7}, "methods_b": {"ko": 0.3}}',
+    )
+    turned = oriented(stored, "Ann Able", "Bea Best")
+    assert round(turned.prob_a, 6) == 0.3 and turned.methods_a == {"ko": 0.3} and turned.fighter_a == "Ann Able"
+    assert oriented(stored, "Bea Best", "Ann Able").prob_a == 0.7
+    assert oriented(stored, "Ann Able", "Cat Cole") is None
+
+
+def test_the_pick_is_checked_on_winner_method_and_round(tmp_path):
+    card(tmp_path)
+    rematch(tmp_path)
+    records = record.load(tmp_path, ["Ann Able", "Bea Best"])
+    fight = aftermath.find(records, "Ann Able", "Bea Best", date(2026, 8, 1))
+
+    def verdict(**kwargs):
+        called = aftermath.Called(**kwargs)
+        return aftermath.write(called, fight, records, "Ann Able", "Bea Best")
+
+    assert "and it was right: winner, method and round." in verdict(pick="Ann Able", method="KO/TKO", round=2)
+    assert "came in round 2, not round 3." in verdict(pick="Ann Able", method="KO/TKO", round=3)
+    text = verdict(pick="Ann Able", method="decision", decision_chance=0.62)
+    assert "the winner was right and the method was not, as it ended by KO/TKO in round 2." in text
+    assert "The model had given a decision a 62% chance." in text
+    text = verdict(pick="Bea Best", method="decision", path_method="KO/TKO")
+    assert "it was wrong: Ann Able won" in text
+    assert "It came the way the breakdown gave as Ann Able's likeliest way to win: by KO/TKO." in text
+
+
+def test_each_argument_is_checked_against_the_fight(tmp_path):
+    card(tmp_path)
+    rematch(tmp_path)
+    records = record.load(tmp_path, ["Ann Able", "Bea Best"])
+    fight = aftermath.find(records, "Ann Able", "Bea Best", date(2026, 8, 1))
+    called = aftermath.Called(
+        pick="Bea Best", method="decision", main="grappling",
+        arguments=[
+            {"kind": "grappling", "side": "Bea Best"},
+            {"kind": "age", "side": "Bea Best"},
+            {"kind": "striking", "side": "Ann Able"},
+            {"kind": "striking", "side": "Bea Best"},
+            {"kind": "power", "side": "Ann Able"},
+            {"kind": "late rounds", "side": "Ann Able"},
+        ],
+    )
+    text = aftermath.write(called, fight, records, "Ann Able", "Bea Best")
+
+    assert "Able's striking held up and Best's did not: Able out-landed Best, 40 significant strikes to 18." in text
+    assert "Best's striking" not in text  # one comparison, said once rather than once per side
+    assert "Able's power held up: Able scored 1 knockdown and won by KO/TKO." in text
+    assert "Best's grappling did not hold up: Best landed 2 of 12 takedowns and had 1:20 of control" in text
+    assert "Able's late rounds was not tested: the fight did not reach round four." in text
+    assert "Best's age on the losing side" in text
+    assert "The main reason for the pick, Best's grappling, did not hold up." in text
+    assert "The case for Able held up on striking and power." in text
+
+
+def test_the_judges_cards_say_who_each_one_favoured():
+    cards = aftermath._cards_sentence
+    assert cards([(47, 48)] * 3, "Yan", "Dvalishvili") == "All three judges scored it 48-47."
+    assert cards([(28, 29), (29, 28), (28, 29)], "Gurule", "Hasan") == (
+        "Two judges scored it 29-28 for Gurule, and one judge 29-28 for Hasan."
+    )
+    assert cards([(27, 30), (28, 29), (28, 29)], "A", "B") == "The judges scored it 30-27, 29-28 and 29-28."
+
+
+def test_a_decision_the_strike_count_disagrees_with_is_pointed_out(tmp_path):
+    card(tmp_path)
+    rematch(tmp_path, outcome="L/W", method="Decision - Split", end_round="3",
+            details="J One 28 - 29.J Two 29 - 28.J Three 28 - 29.")
+    records = record.load(tmp_path, ["Ann Able", "Bea Best"])
+    fight = aftermath.find(records, "Ann Able", "Bea Best", date(2026, 8, 1))
+    text = aftermath.write(aftermath.Called(pick="Ann Able", method="decision"), fight, records, "Ann Able", "Bea Best")
+
+    assert "Bea Best beat Ann Able by split decision on September 5, 2026." in text
+    assert "Two judges scored it 29-28 for Bea Best, and one judge 29-28 for Ann Able." in text
+    assert "On significant strikes, Able led rounds 1, 2 and 3." in text
+    assert "By that count Able led more rounds than Best, the fighter the judges chose." in text
+    assert "Best had the takedowns and the control: 3 to 0, and 2:00 to 0:00." in text
+
+
+def test_the_shared_data_is_read_once_and_again_when_the_files_change(tmp_path):
+    """The career totals behind every breakdown are kept between requests, and
+    a refresh that rewrites the files is picked up on the next one."""
+    card(tmp_path)
+    first = record.load(tmp_path, ["Ann Able", "Bea Best"])
+    again = record.load(tmp_path, ["Ann Able"])
+    assert again.rates is first.rates, "the second request did not read the dataset again"
+    fights_before = len(first.fights[record.key("Ann Able")])
+
+    rematch(tmp_path)
+    after = record.load(tmp_path, ["Ann Able", "Bea Best"])
+    assert after.rates is not first.rates
+    assert len(after.fights[record.key("Ann Able")]) == fights_before + 1
+    full = record.load(tmp_path, [], everyone=True)
+    assert {k: len(v) for k, v in full.fights.items() if k in after.fights} == {
+        k: len(v) for k, v in after.fights.items()
+    }, "the request reads the same fights as a full pass"

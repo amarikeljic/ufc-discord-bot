@@ -1,7 +1,7 @@
 """Fetch professional fight careers from ESPN into the data directory.
 
-Run with:  python careers.py            (fetch whoever is missing)
-           python careers.py --refresh  (also re-fetch anyone who fought lately)
+Run with:  python -m ufcbot.tools.careers            (fetch whoever is missing)
+           python -m ufcbot.tools.careers --refresh  (also re-fetch anyone who fought lately)
 
 ufcstats publishes UFC fights. ESPN publishes whole careers, and the model
 trains better for having them -- see ``ufcbot.stats.graph`` for what it is worth

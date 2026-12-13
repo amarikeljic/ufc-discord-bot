@@ -59,7 +59,7 @@ def test_everyone_booked_is_asked_about_whether_they_have_fought_here_or_not():
     """A fighter signed from outside is missing from a crawl built on past
     fights until their debut is over, which is when a rating for them stops
     being any use."""
-    from careers import _announced
+    from ufcbot.tools.careers import _announced
 
     data = Schedule(event(fighter("Fresh Signing", "123"), fighter("Arnold Allen", "456")))
 
@@ -73,7 +73,7 @@ def test_everyone_booked_is_asked_about_whether_they_have_fought_here_or_not():
 
 def test_an_unfilled_corner_is_not_asked_about():
     """Fetching one is how a card's placeholder becomes a rated fighter."""
-    from careers import _announced
+    from ufcbot.tools.careers import _announced
 
     data = Schedule(event(fighter("Real Person", "1"), fighter("Opponent TBA", "2")))
 
@@ -86,7 +86,7 @@ def test_a_fighter_off_a_card_is_taken_by_id_rather_than_searched_for():
     """The search is where the name matching fails, and a fighter nobody has
     published before is exactly the kind of name it fails on. The card has
     already said who he is."""
-    from careers import _one
+    from ufcbot.tools.careers import _one
 
     data = Schedule()
     sem = asyncio.Semaphore(1)
@@ -101,7 +101,7 @@ def test_a_fighter_off_a_card_is_taken_by_id_rather_than_searched_for():
 
 def test_a_fighter_with_no_id_is_still_searched_for():
     """Most of the crawl is names out of the UFC results, with no id attached."""
-    from careers import _one
+    from ufcbot.tools.careers import _one
 
     data = Schedule()
 
@@ -140,7 +140,7 @@ def read_cache(tmp_path) -> dict:
 def test_the_nightly_pass_fetches_a_booked_fighter_nobody_has_cached(tmp_path):
     """The one part of the crawl that cannot wait for somebody to run it: a
     fighter signed from outside the UFC is missing until his debut is over."""
-    from careers import top_up_booked
+    from ufcbot.tools.careers import top_up_booked
 
     cached_file(tmp_path, {"arnold allen": {"espn_id": "456", "fights": []}})
     data = Schedule(event(fighter("Fresh Signing", "123"), fighter("Arnold Allen", "456")))
@@ -156,7 +156,7 @@ def test_the_nightly_pass_fetches_a_booked_fighter_nobody_has_cached(tmp_path):
 def test_a_warm_cache_asks_for_nothing(tmp_path):
     """Most nights. It must not rewrite the file either, because the file is
     part of what the build is fingerprinted on and a rewrite would rebuild."""
-    from careers import top_up_booked
+    from ufcbot.tools.careers import top_up_booked
 
     cached_file(tmp_path, {"arnold allen": {"espn_id": "456", "fights": []}})
     before = (tmp_path / "espn_careers.json").read_bytes()
@@ -170,7 +170,7 @@ def test_a_warm_cache_asks_for_nothing(tmp_path):
 def test_the_nightly_pass_will_not_turn_into_the_whole_crawl(tmp_path):
     """Bounded, so an empty cache or a bad schedule read cannot make the
     housekeeping pass fetch thousands of careers."""
-    from careers import top_up_booked
+    from ufcbot.tools.careers import top_up_booked
 
     cached_file(tmp_path, {})
     many = [fighter(f"Someone {i}", str(i)) for i in range(30)]
@@ -183,7 +183,7 @@ def test_the_nightly_pass_will_not_turn_into_the_whole_crawl(tmp_path):
 
 def test_an_unreadable_cache_is_left_alone(tmp_path):
     """Rather than overwritten with whatever tonight happens to find."""
-    from careers import top_up_booked
+    from ufcbot.tools.careers import top_up_booked
 
     (tmp_path / "espn_careers.json").write_text("{not json", encoding="utf-8")
     data = Schedule(event(fighter("Fresh Signing", "123")))
@@ -213,7 +213,7 @@ def test_a_regional_opponent_is_invisible_until_his_rival_is_cached():
     once: the first pass fetches the UFC and the booked cards, and only then can
     it see who those fighters came up through. Run once and stopped, it leaves a
     UFC-only rating that mostly repeats the ledger's own."""
-    from careers import OPPONENT_SEEN, _wanted
+    from ufcbot.tools.careers import OPPONENT_SEEN, _wanted
 
     history = a_history(ann="Ann")
 
@@ -236,7 +236,7 @@ def test_a_regional_opponent_is_invisible_until_his_rival_is_cached():
 
 def test_an_opponent_seen_once_is_left_in_the_long_tail():
     """Below the threshold it is 14,000 fighters seen once each."""
-    from careers import _wanted
+    from ufcbot.tools.careers import _wanted
 
     history = a_history(ann="Ann")
     cached = {"ann": {"fights": [

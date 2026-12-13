@@ -93,7 +93,7 @@ METHOD_BOOST_WEIGHT = 0.35
 # training period. Rolling origin prefers 0.005, and says so from three
 # directions: with K held at the shipped 128 it scores 0.64445 against 0.64530
 # over 446 events, -0.00085 nats with 94.8% of paired draws behind it; the full
-# K sweep picked it in 32 of 45 windows; and the walk behind benchmark.py picked
+# K sweep picked it in 32 of 45 windows; and the walk behind tools/benchmark.py picked
 # it in all twelve blocks of its own.
 #
 # The interval is [-0.00188, +0.00016] and so straddles zero. This is therefore

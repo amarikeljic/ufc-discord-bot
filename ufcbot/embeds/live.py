@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import discord
 
-from ..models import Bout, Fighter, JudgeCard
+from ..models import Bout, Event, Fighter, JudgeCard
 from ..stats.techniques import METHOD_LABELS, STOPPAGES, describe
 from ..util import truncate
 from .common import (
@@ -122,6 +122,16 @@ def _tape_table(a: Fighter, b: Fighter, careers: dict[str, FighterCareer], odds:
             ("Finish", pct(la.finish_rate), pct(lb.finish_rate)),
         ]
     return code_table(a.display_name, b.display_name, rows) if rows else None
+
+
+def live_thread_embed(event: Event) -> discord.Embed:
+    """The header a card's live thread hangs off, posted once as coverage starts."""
+    embed = discord.Embed(title=truncate(f"🔴 {event.name} is live", 256), colour=LIVE_GOLD)
+    embed.description = (
+        "Every walkout and round is in the thread below.\n"
+        "Results post here as well."
+    )
+    return stamp(embed)
 
 
 def live_open_embed(
