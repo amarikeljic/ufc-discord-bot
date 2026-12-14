@@ -15,7 +15,6 @@ import discord
 
 from ufcbot.cogs.jobs import PICKEM_TIMES_REDRAW, JobsCog
 from ufcbot.embeds import pickem_board_embed
-from ufcbot.embeds.pickem import FIGHT_TIMES
 from ufcbot.features.timing import FightClock, estimate_first_bells, fight_clocks
 from ufcbot.models import Bout, Event, Fighter
 from ufcbot.records import GuildSettings
@@ -129,7 +128,7 @@ def test_a_part_running_long_holds_up_the_next():
     assert times["M5"] > at(2, 20, day=15), "later than the main card's usual walk-in"
 
 
-def test_the_board_shows_each_fight_its_time_and_says_they_are_estimates():
+def test_the_board_shows_each_fight_its_estimated_time():
     event = ufc_334()
     event.bouts[0].completed, event.bouts[0].winner_id = True, "13a"
     starts = estimate_first_bells(event, now=DAY_BEFORE)
@@ -137,7 +136,7 @@ def test_the_board_shows_each_fight_its_time_and_says_they_are_estimates():
     embed = pickem_board_embed(event, {}, 0, now=DAY_BEFORE, starts=starts)
     by_name = {field.name: field.value for field in embed.fields}
 
-    assert FIGHT_TIMES in embed.description
+    assert "Fight times are estimates" not in embed.description and "Be the first" not in embed.description
     assert by_name["Al 12 vs. Bo 12"].endswith(f"🕒 ≈ {discord.utils.format_dt(starts['M12'], 't')}"), "at the bottom"
     assert "🕒" not in by_name["Al 13 vs. Bo 13"], "a fight that has happened shows its result instead"
 

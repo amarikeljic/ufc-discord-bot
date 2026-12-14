@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .cards import CardStore
 from .live import LiveStore
+from .news import NewsStore
 from .pickem import PickemStore
 from .posts import PostStore
 from .predictions import PredictionStore
@@ -16,5 +17,5 @@ from .settings import SettingsStore
 __all__ = ["Storage"]
 
 
-class Storage(SettingsStore, PredictionStore, CardStore, PostStore, LiveStore, PickemStore):
+class Storage(SettingsStore, PredictionStore, CardStore, PostStore, LiveStore, PickemStore, NewsStore):
     """The bot's database."""

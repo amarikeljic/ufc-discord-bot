@@ -24,7 +24,7 @@ from ..embeds import (
 )
 from ..embeds.breakdown import breakdown_embeds
 from ..embeds.health import server_embed
-from ..features.pickem import bout_label
+from ..features.pickem import bout_label, in_card_order
 from ..features.sync import MissingPermissions
 from ..models import Event
 from ..records import GuildSettings
@@ -59,7 +59,7 @@ class UFCCog(commands.Cog):
     )
     channels = app_commands.Group(
         name="channels",
-        description="Auto-updating boards: news, picks, schedule, live coverage, pick'em and ratings",
+        description="Auto-updating boards: picks, schedule, live coverage, pick'em and ratings",
         parent=ufc,
         guild_only=True,
         default_permissions=discord.Permissions(manage_guild=True),
@@ -357,7 +357,13 @@ class UFCCog(commands.Cog):
         # locked, so the card could not be read as a list of answers -- but the
         # board already shows the share behind each fighter as people vote, so
         # the only thing the delay bought was not saying who was who.
-        await interaction.followup.send(embed=pickem_picks_embed(found.name, picks))
+        card = found
+        if not found.bouts:
+            try:
+                card = await self.bot.data.get_event(found.id)
+            except Exception as exc:  # the picks still show, in the order they were stored
+                log.debug("Could not load %s to order its picks: %r", found.name, exc)
+        await interaction.followup.send(embed=pickem_picks_embed(found.name, in_card_order(picks, card)))
 
     @pickem_picks.autocomplete("event")
     async def pickem_card_autocomplete(
@@ -432,9 +438,8 @@ class UFCCog(commands.Cog):
 
     # -- channel boards ---------------------------------------------------------
 
-    @channels.command(name="set", description="Choose channels for news, picks, schedule, live coverage, pick'em and ratings")
+    @channels.command(name="set", description="Choose channels for picks, schedule, live coverage, pick'em and ratings")
     @app_commands.describe(
-        news="Channel for card changes, ratings moves, card recaps and bot notices (default: the live channel)",
         predictions="Channel for the picks board (one message per upcoming card)",
         schedule="Channel for the upcoming-cards board",
         live="Channel for live coverage: fight previews, round stats and results",
@@ -447,7 +452,6 @@ class UFCCog(commands.Cog):
     async def channels_set(
         self,
         interaction: discord.Interaction,
-        news: discord.TextChannel | None = None,
         predictions: discord.TextChannel | None = None,
         schedule: discord.TextChannel | None = None,
         live: discord.TextChannel | None = None,
@@ -456,9 +460,9 @@ class UFCCog(commands.Cog):
         womens_divisions: bool | None = None,
         since: str | None = None,
     ) -> None:
-        if not any((news, predictions, schedule, live, pickem, rankings, since)) and womens_divisions is None:
+        if not any((predictions, schedule, live, pickem, rankings, since)) and womens_divisions is None:
             await interaction.response.send_message(
-                "Pass at least one of news, predictions, schedule, live, pickem, rankings or since.",
+                "Pass at least one of predictions, schedule, live, pickem, rankings or since.",
                 ephemeral=True,
             )
             return
@@ -474,8 +478,6 @@ class UFCCog(commands.Cog):
                 return
 
         settings = await self._settings(interaction.guild_id)
-        if news is not None:
-            settings.news_channel_id = news.id
         if predictions is not None:
             settings.predictions_channel_id = predictions.id
         if schedule is not None:
@@ -505,7 +507,6 @@ class UFCCog(commands.Cog):
     @require(manage_guild=True)
     async def channels_clear(self, interaction: discord.Interaction) -> None:
         settings = await self._settings(interaction.guild_id)
-        settings.news_channel_id = None
         settings.predictions_channel_id = None
         settings.schedule_channel_id = None
         settings.live_channel_id = None
@@ -534,16 +535,7 @@ class UFCCog(commands.Cog):
         def chan(channel_id: int | None) -> str:
             return f"<#{channel_id}>" if channel_id else "off"
 
-        if settings.news_channel_id:
-            news = chan(settings.news_channel_id)
-        elif settings.live_channel_id:
-            news = f"{chan(settings.live_channel_id)} (the live channel; set `news` to move it)"
-        elif settings.schedule_channel_id:
-            news = f"{chan(settings.schedule_channel_id)} (the schedule channel; set `news` to move it)"
-        else:
-            news = "off"
         lines = [
-            f"News: {news}",
             f"Picks board: {chan(settings.predictions_channel_id)}",
             f"Schedule: {chan(settings.schedule_channel_id)}",
             f"Live fights: {chan(settings.live_channel_id)}",

@@ -21,6 +21,7 @@ from .embeds.images import MatchupImages
 from .features.cardwatch import CardWatch
 from .features.channels import ChannelPublisher
 from .features.live import LiveCoverage
+from .features.news import NewsFeed
 from .features.pickem import PickemService
 from .features.ratings import RatingsWatch
 from .features.recap import CardRecaps
@@ -32,6 +33,7 @@ from .sources.espn import UFCData
 from .sources.http import HttpClient
 from .sources.polymarket import PolymarketOdds
 from .sources.posters import PosterLookup
+from .sources.reddit import RedditClient
 from .stats.prediction import Evaluation, Prediction
 from .stats.service import StatsService
 from .status import StatusServer
@@ -92,6 +94,15 @@ class UFCBot(commands.Bot):
         self.cardwatch = CardWatch(self.data, self.storage, days_ahead=config.default_days_ahead)
         self.ratingswatch = RatingsWatch(self.storage)
         self.recaps = CardRecaps(self.data, self.storage)
+        self.news: NewsFeed | None = None
+        if config.news_enabled:
+            self.news = NewsFeed(
+                RedditClient(config.reddit_client_id, config.reddit_client_secret, user_agent=config.reddit_user_agent),
+                self.storage,
+                subreddit=config.reddit_subreddit,
+                flairs=config.reddit_flairs,
+                names=self.fighter_names,
+            )
         self.publisher = ChannelPublisher(
             self.data,
             self.storage,
@@ -157,6 +168,10 @@ class UFCBot(commands.Bot):
     def ledgers(self) -> dict:
         """Career totals for the ratings boards, empty until the stats are loaded."""
         return self.stats.careers.ledgers if self.stats.careers else {}
+
+    def fighter_names(self) -> list[str]:
+        """Every fighter in the dataset, by name, for the news feed to look for."""
+        return [ledger.name for ledger in self.ledgers().values()]
 
     def picks_for(self, event: Event) -> dict[str, Prediction]:
         """Model picks for a card, or nothing when predictions are off or not ready."""
@@ -281,3 +296,5 @@ class UFCBot(commands.Bot):
         await super().close()
         await self.storage.close()
         await self.http_client.close()
+        if self.news is not None:
+            await self.news.reddit.close()

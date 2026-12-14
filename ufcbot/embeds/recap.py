@@ -20,6 +20,7 @@ from .common import (
     stamp,
     surname,
 )
+from .live import THREAD_NOTE
 
 # How many pick'em players the recap names; the full table is on the board.
 TOP_PLAYERS = 3
@@ -114,8 +115,13 @@ def _pickem_lines(picks: list[PickemRecord]) -> list[str]:
     return lines
 
 
-def card_recap_embed(card: Event, records: list[PredictionRecord], picks: list[PickemRecord]) -> discord.Embed:
-    """The night in one post: every result, how the model did, pick'em's best and the biggest upset."""
+def card_recap_embed(
+    card: Event, records: list[PredictionRecord], picks: list[PickemRecord], *, thread: bool = False
+) -> discord.Embed:
+    """The night in one post: every result, how the model did, pick'em's best and the biggest upset.
+
+    ``thread`` is the recap replacing the header of the card's live thread,
+    which keeps the pointer to the thread under it."""
     by_bout = {record.bout_id: record for record in records}
     embed = discord.Embed(title=truncate(f"📋 {card.name}: recap", 256), colour=UFC_RED)
 
@@ -126,6 +132,8 @@ def card_recap_embed(card: Event, records: list[PredictionRecord], picks: list[P
             segment = bout.segment
             lines.append(f"__{segment}__")
         lines.append(_result_line(bout, by_bout.get(bout.id)))
+    if thread:
+        lines += ["", THREAD_NOTE]
     embed.description = truncate("\n".join(lines), 4000) or "No results."
 
     model = _model_line([r for r in records if r.bout_id in {b.id for b in card.fights}])

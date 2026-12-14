@@ -25,6 +25,7 @@ ufcbot/
     cards.py            Each card's line-up as last seen, and short-notice swaps
     posts.py            The bot's own board messages and once-only notices
     live.py             Live coverage bookkeeping
+    news.py             Reddit posts the news feed has looked at
     pickem.py           Picks, grading, voids and standings
     rows.py             Rows back into records
   tools/                Jobs run by hand: python -m ufcbot.tools.<name>
@@ -40,14 +41,16 @@ ufcbot/
   sources/
     http.py             HTTP client with caching and retries
     espn.py             ESPN schedules, cards, fighters, odds and live data
+    reddit.py           The newest posts on a subreddit, for the news feed
     posters.py          Poster art from TheSportsDB
   features/
     sync.py             Discord scheduled events
     tracking.py         Records picks before a card and grades them after
     channels.py         Every auto-updating board, and what it takes to move one
     live.py             Live fight coverage, a thread per card
-    recap.py            The card recap posted once a card is settled
+    recap.py            The card recap, which replaces the live thread's header
     cardwatch.py        Spots and announces changes to upcoming cards
+    news.py             r/MMA news: which posts go up, and which are repeats
     ratings.py          Spots and announces moves on the ratings boards
     pickem.py           Pick'em rules: scoring, locks, saving and grading picks
   ui/
@@ -63,6 +66,7 @@ ufcbot/
     events.py           Text for Discord scheduled events
     live.py             Live coverage embeds
     recap.py            The card recap
+    news.py             A news story from Reddit
     pickem.py           Pick'em board, picker, leaderboard and stats
     images.py           Headshot matchup graphics
   stats/
@@ -119,7 +123,8 @@ picks over one bad response.
 | `test_cardwatch.py` | Telling a real card change from a card that did not load |
 | `test_stats.py` | Divisions, ratings, rankings, the compiled scorer's arithmetic, name matching |
 | `test_live.py` | Which fights live coverage polls while a card is on, and the thread per card |
-| `test_recap.py` | The news channel and the card recap |
+| `test_recap.py` | Where news goes, and the card recap |
+| `test_news.py` | The r/MMA news feed: its filters, repeats and posts |
 | `test_embeds.py` | Every board builds, stays inside Discord's limits and says the right thing |
 | `test_channels.py` | What the publisher edits, re-sends and deletes; the leaderboards' lifecycle |
 | `test_ratings.py` | How a ratings board is read as having moved |

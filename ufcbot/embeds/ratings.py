@@ -177,7 +177,7 @@ def _paragraphs(text: str) -> list[str]:
 
 def ratings_changes_embed(division: str, changes: list) -> discord.Embed:
     """How one division's board moved. ``changes`` are ``RatingChange`` records."""
-    embed = discord.Embed(title=truncate(f"📊 {division} ratings", 256), colour=UFC_RED)
+    embed = discord.Embed(title=truncate(f"📊 Bot {division} ratings", 256), colour=UFC_RED)
 
     lines = []
     for change in changes:

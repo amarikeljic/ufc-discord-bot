@@ -36,7 +36,6 @@ def _settings_from_row(row: aiosqlite.Row) -> GuildSettings:
         duration_minutes=row["duration_minutes"],
         start_anchor=row["start_anchor"],
         include_contender_series=bool(row["include_contender_series"]),
-        news_channel_id=row["announce_channel_id"],
         predictions_channel_id=row["predictions_channel_id"],
         schedule_channel_id=row["schedule_channel_id"],
         tracking_since=_parse_date(row["tracking_since"]),

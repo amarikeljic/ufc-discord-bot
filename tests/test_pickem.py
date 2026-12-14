@@ -475,3 +475,23 @@ async def test_contender_series_is_never_the_answer(storage):
     svc = PickemService(data=Cards(dwcs, proper), storage=storage, clock=lambda: at(0))
 
     assert (await svc.latest_event()).id == "300"
+
+
+async def test_a_members_picks_read_in_card_order_not_the_order_they_were_made(storage, soon):
+    """A part of the card locks at once, so the stored order inside it was the
+    order the member happened to pick in."""
+    from ufcbot.features.pickem import in_card_order
+
+    a, b, c, d, e, f = (fighter(str(i), f"F{i}") for i in range(6))
+    event = card(bout("MAIN", a, b, match=1), bout("CO", c, d, match=2), bout("THIRD", e, f, match=3), start=soon)
+    for bout_id, athlete, opponent in (("THIRD", "4", "5"), ("MAIN", "0", "1"), ("CO", "2", "3")):
+        await storage.save_pickem_pick(
+            pickem_record(user_id=7, bout_id=bout_id, athlete_id=athlete, opponent_id=opponent, locks_at=soon)
+        )
+    gone = pickem_record(user_id=7, bout_id="PULLED", athlete_id="8", opponent_id="9", locks_at=soon)
+    await storage.save_pickem_pick(gone)
+
+    stored = await storage.pickem_user_picks(1, 7, "EV1")
+    assert [p.bout_id for p in stored] == ["THIRD", "MAIN", "CO", "PULLED"], "the old order: as picked"
+    assert [p.bout_id for p in in_card_order(stored, event)] == ["MAIN", "CO", "THIRD", "PULLED"]
+    assert in_card_order(stored, None) == stored, "without the card, nothing is lost"

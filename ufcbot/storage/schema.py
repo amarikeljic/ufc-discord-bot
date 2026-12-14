@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS guild_config (
     duration_minutes         INTEGER NOT NULL DEFAULT 240,
     start_anchor             TEXT    NOT NULL DEFAULT 'main_card',
     include_contender_series INTEGER NOT NULL DEFAULT 0,
-    announce_channel_id      INTEGER,
+    announce_channel_id      INTEGER,  -- no longer used; kept, as columns are never dropped
     updated_at               TEXT    NOT NULL
 );
 
@@ -238,6 +238,16 @@ CREATE TABLE IF NOT EXISTS pickem_voids (
 CREATE TABLE IF NOT EXISTS guild_departures (
     guild_id INTEGER PRIMARY KEY,
     left_at  TEXT    NOT NULL
+);
+
+-- Reddit posts the news feed has looked at, so none is posted twice, and the
+-- fighters each named, to spot the same story posted again.
+CREATE TABLE IF NOT EXISTS news_posts (
+    post_id       TEXT    PRIMARY KEY,
+    title         TEXT    NOT NULL,
+    fighters_json TEXT    NOT NULL,
+    posted        INTEGER NOT NULL,
+    seen_at       TEXT    NOT NULL
 );
 
 -- Pick'em no longer posts results after each card.

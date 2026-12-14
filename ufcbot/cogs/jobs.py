@@ -104,10 +104,12 @@ class JobsCog(commands.Cog):
     async def cog_load(self) -> None:
         self.channels_loop.start()
         self.live_loop.start()
+        self.news_loop.start()
 
     async def cog_unload(self) -> None:
         self.channels_loop.cancel()
         self.live_loop.cancel()
+        self.news_loop.cancel()
 
     async def _top_up_careers(self) -> None:
         """Ask ESPN about fighters booked on a card who have no career cached.
@@ -553,6 +555,28 @@ class JobsCog(commands.Cog):
 
     @live_loop.before_loop
     async def before_live_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(minutes=3)
+    async def news_loop(self) -> None:
+        """Put up any new r/MMA news, never allowed to raise (see ``channels_loop``)."""
+        if self.bot.news is None:
+            return
+        self.bot.heartbeats["news"] = discord.utils.utcnow()
+        try:
+            posts = await self.bot.news.poll()
+            if not posts:
+                return
+            for settings in await self.bot.storage.guilds_with_channels():
+                guild = self.bot.get_guild(settings.guild_id)
+                if guild is not None:
+                    await self.bot.news.publish(guild, settings, posts)
+            log.info("Posted %d news stor%s from r/%s", len(posts), "y" if len(posts) == 1 else "ies", self.bot.news.subreddit)
+        except Exception:
+            log.exception("The news feed failed; trying again in three minutes")
+
+    @news_loop.before_loop
+    async def before_news_loop(self) -> None:
         await self.bot.wait_until_ready()
 
 

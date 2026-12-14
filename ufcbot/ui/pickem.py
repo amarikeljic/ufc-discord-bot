@@ -9,19 +9,22 @@ winner menu per fight, four fights to a page.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from typing import TYPE_CHECKING
 
 import discord
 
 from ..embeds.pickem import pickem_card_embed, pickem_picker_embed
-from ..features.pickem import NO_ODDS, OPEN, bout_status, points_for
+from ..features.pickem import NO_ODDS, OPEN, bout_status, in_card_order, points_for
 from ..util import format_odds, truncate
 
 if TYPE_CHECKING:
     from ..features.pickem import PickemService
     from ..models import Bout, Event
     from ..records import PickemRecord
+
+log = logging.getLogger(__name__)
 
 PAGE_SIZE = 4
 PICKER_TIMEOUT = 840  # just under Discord's 15-minute interaction window
@@ -220,11 +223,17 @@ class MyPicksButton(discord.ui.DynamicItem[discord.ui.Button], template=r"pickem
     async def callback(self, interaction: discord.Interaction) -> None:
         if interaction.guild_id is None:
             return
+        await interaction.response.defer(ephemeral=True)
         storage = interaction.client.storage
         picks = await storage.pickem_user_picks(interaction.guild_id, interaction.user.id, self.event_id)
+        try:
+            event = await interaction.client.data.get_event(self.event_id)
+        except Exception as exc:  # the picks still show, in the order they were stored
+            log.debug("Could not load card %s to order picks: %r", self.event_id, exc)
+            event = None
         event_name = picks[0].event_name if picks else "this card"
-        await interaction.response.send_message(
-            embed=pickem_card_embed(interaction.user, event_name, picks), ephemeral=True
+        await interaction.followup.send(
+            embed=pickem_card_embed(interaction.user, event_name, in_card_order(picks, event)), ephemeral=True
         )
 
 

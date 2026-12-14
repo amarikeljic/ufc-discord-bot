@@ -13,7 +13,6 @@ import discord
 
 from ufcbot.embeds.live import (
     SCORECARDS,
-    TOTALS_ONLY,
     live_result_embed,
     scorecards_field,
     with_scorecards,
@@ -145,7 +144,7 @@ def test_each_judge_gets_a_row_with_the_winners_score_first():
     rows = value.split("```")[1].strip().splitlines()
     assert rows[0].split() == ["DUNCAN", "DOBER"]
     assert [row.split() for row in rows[1:]] == [["D'Amato", "29", "28"], ["Cleary", "28", "29"], ["Lee", "29", "28"]]
-    assert value.endswith(TOTALS_ONLY), "says round by round was not available rather than leaving it out"
+    assert "Totals only" not in value
     assert all(len(row) <= 24 for row in rows), "narrow enough not to wrap on a phone"
 
 
@@ -426,7 +425,7 @@ def titles(embeds: list[discord.Embed]) -> list[str]:
     return [embed.title for embed in embeds]
 
 
-async def test_a_card_gets_one_thread_with_everything_and_results_also_go_in_the_channel(storage):
+async def test_a_card_gets_one_thread_with_everything_in_it(storage):
     espn, guild = FightNight(), Guild()
     channel = TextChannel(guild)
     clock = {"now": NOW}
@@ -445,10 +444,10 @@ async def test_a_card_gets_one_thread_with_everything_and_results_also_go_in_the
 
     assert len(guild.threads) == 1
     assert len(thread.sent) == 5 and thread.sent[-1].title == "Chris Duncan def. Drew Dober", "walkout, 3 rounds, result"
-    assert titles(channel.sent) == ["🔴 UFC 334 is live", "Chris Duncan def. Drew Dober"]
+    assert titles(channel.sent) == ["🔴 UFC 334 is live"], "the result stays in the thread"
 
 
-async def test_the_scorecards_are_added_to_the_result_in_the_thread_and_the_channel(storage):
+async def test_the_scorecards_are_added_to_the_result_in_the_thread(storage):
     espn, guild = FinishedCard(), Guild()
     channel = TextChannel(guild)
     clock = {"now": NOW}
@@ -460,7 +459,7 @@ async def test_the_scorecards_are_added_to_the_result_in_the_thread_and_the_chan
     clock["now"] += timedelta(minutes=4)
     await coverage.tick([channel])
 
-    assert len(channel.edits) == 1 and len(thread.edits) == 1
+    assert channel.edits == [] and len(thread.edits) == 1
     assert thread.edits[0][1].fields[0].name == SCORECARDS
 
 
@@ -504,3 +503,56 @@ async def test_a_thread_deleted_mid_card_hands_its_posts_to_the_channel(storage)
     # Nothing lost: the header, then three rounds and the result, posted once each.
     assert len(channel.sent) == 5 and channel.sent[-1].title == "Chris Duncan def. Drew Dober"
     assert len(guild.threads) == 1, "no new thread mid-card; the rest of it stays in the channel"
+
+
+# -- the header as the card's status ------------------------------------------------------
+
+def play(kind: str, period: int) -> dict:
+    return {"type": kind, "period": period, "wallclock": NOW}
+
+
+def test_the_status_names_the_fight_and_where_it_is():
+    from ufcbot.features.live import card_status as raw_status
+
+    def card_status(*args, **kwargs):
+        return [line.replace("\xa0", " ") for line in raw_status(*args, **kwargs)]
+
+    first, second = pending_bout(1), pending_bout(2)
+    first.segment, first.rounds = "Prelims", 3
+    card = [first, second]
+
+    assert card_status(card, first, [], walking_out=False)[1] == "Up next · Prelims · fight 1 of 2"
+    assert card_status(card, first, [], walking_out=True)[1].startswith("Walking out")
+    assert card_status(card, first, [play("Round Start", 1), play("Round End", 1), play("Round Start", 2)], walking_out=True)[1].startswith("Round 2 ·")
+    assert card_status(card, first, [play("Round Start", 1), play("Round End", 1)], walking_out=True)[1].startswith("R1 → R2 · between rounds")
+    assert card_status(card, first, [play("Round End", 3)], walking_out=True)[1].startswith("Fight over · waiting on the result")
+    assert card_status(card, first, [play("Round End", 1), play("Fight Over", 1)], walking_out=True)[1].startswith("Fight over")
+    assert card_status(card, first, [], walking_out=False)[0] == "🥊 **A1 vs. B1**"
+    assert "Card over" in card_status(card, None, [], walking_out=False)[0]
+
+
+async def test_the_header_follows_the_card_and_says_when_it_is_over(storage):
+    espn, guild = FightNight(), Guild()
+    channel = TextChannel(guild)
+    clock = {"now": NOW}
+    coverage = LiveCoverage(espn, storage, clock=lambda: clock["now"])
+
+    await coverage.tick([channel])
+    (thread,) = guild.threads.values()
+    (message_id, header), = channel.edits
+    assert message_id == thread.id, "the header, which shares the thread's id"
+    assert header.title == "🔴 UFC 334 is live"
+    assert "Walking out · Prelims · fight 1 of 1" in header.description.replace("\xa0", " ")
+
+    await coverage.tick([channel])
+    assert len(channel.edits) == 1, "not edited again while nothing has changed"
+
+    espn.plays = espn.finished
+    await coverage.tick([channel])
+    assert channel.edits[-1][1].title == "🏁 UFC 334" and "Card over" in channel.edits[-1][1].description
+
+    restarted = LiveCoverage(espn, storage, clock=lambda: clock["now"])
+    await restarted.tick([channel])
+    assert channel.edits[-1][1].title == "🏁 UFC 334" and len(channel.edits) == 2, (
+        "a restart after the card leaves the header alone: it may be the recap by then"
+    )

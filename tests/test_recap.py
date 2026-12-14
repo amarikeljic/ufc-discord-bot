@@ -1,4 +1,4 @@
-"""The news channel and the card recap posted in it once a card is settled."""
+"""Where the bot's news goes, and the card recap that replaces a card's live header."""
 
 from __future__ import annotations
 
@@ -40,30 +40,21 @@ class Guild:
         return self.channels.get(channel_id)
 
 
-def test_news_goes_to_the_news_channel_when_one_is_set():
-    news, live = Channel(1), Channel(2)
-    settings = GuildSettings(guild_id=1, news_channel_id=1, live_channel_id=2)
-    assert news_channel(Guild(news, live), settings) is news
-
-
-def test_without_a_news_channel_it_falls_back_to_live_then_schedule():
+def test_news_goes_to_the_live_channel_then_the_schedule_one():
     live, schedule = Channel(2), Channel(3)
     assert news_channel(Guild(live, schedule), GuildSettings(guild_id=1, live_channel_id=2, schedule_channel_id=3)) is live
     assert news_channel(Guild(schedule), GuildSettings(guild_id=1, schedule_channel_id=3)) is schedule
 
 
-def test_a_news_channel_the_bot_cannot_post_in_falls_through_rather_than_going_quiet():
-    news, live = Channel(1, can_post=False), Channel(2)
-    settings = GuildSettings(guild_id=1, news_channel_id=1, live_channel_id=2)
-    assert news_channel(Guild(news, live), settings) is live
+def test_a_live_channel_the_bot_cannot_post_in_falls_through_rather_than_going_quiet():
+    live, schedule = Channel(2, can_post=False), Channel(3)
+    settings = GuildSettings(guild_id=1, live_channel_id=2, schedule_channel_id=3)
+    assert news_channel(Guild(live, schedule), settings) is schedule
 
 
-async def test_the_news_channel_is_saved_and_counts_as_a_channel(storage):
-    await storage.save_settings(GuildSettings(guild_id=5, news_channel_id=42))
+async def test_a_live_only_server_counts_as_having_channels(storage):
     await storage.save_settings(GuildSettings(guild_id=6, live_channel_id=43))
-
-    assert (await storage.get_settings(5)).news_channel_id == 42
-    assert {s.guild_id for s in await storage.guilds_with_channels()} == {5, 6}, "a live-only server hears the news too"
+    assert {s.guild_id for s in await storage.guilds_with_channels()} == {6}
 
 
 # -- the recap -----------------------------------------------------------------------
@@ -150,14 +141,20 @@ def test_a_card_with_no_picks_and_no_upsets_still_recaps_its_results():
 
 
 class Espn:
-    def __init__(self, event) -> None:
+    def __init__(self, event, *, finished: set[str] = frozenset()) -> None:
         self.event = event
+        self.finished = finished
+        """Fights whose own status says they are over."""
 
     async def recent_events(self, **kwargs):
         return [self.event]
 
     async def get_event(self, event_id, **kwargs):
         return self.event
+
+    async def load_status(self, bout, **kwargs):
+        if bout.id in self.finished:
+            bout.completed, bout.state = True, "post"
 
 
 async def test_a_card_is_recapped_only_once_its_model_picks_and_pickem_are_graded(storage):
@@ -184,13 +181,61 @@ async def test_an_unfinished_or_old_card_is_not_recapped(storage):
     assert await CardRecaps(Espn(old), storage, clock=lambda: NOW).settled_cards() == [], "a first deploy digs nothing up"
 
 
-async def test_the_recap_posts_once_per_server_in_its_news_channel(storage):
+async def test_a_no_contest_counts_as_a_result(storage):
+    """ESPN's card only marks a fight done once it names a winner. UFC 335's
+    no contest held up its recap and its calendar entry for that."""
+    event = night()
+    no_contest = event.bouts[1]
+    no_contest.winner_id, no_contest.completed = None, False
+
+    assert await CardRecaps(Espn(event), storage, clock=lambda: NOW).settled_cards() == []
+    assert await CardRecaps(Espn(event, finished={"B2"}), storage, clock=lambda: NOW).settled_cards() != [], "its status says so"
+
+    await storage.mark_live_posted("B2", "result")
+    assert await CardRecaps(Espn(event), storage, clock=lambda: NOW).settled_cards() != [], "or its result went out live"
+
+
+class Header:
+    def __init__(self, channel, message_id: int) -> None:
+        self.channel, self.id = channel, message_id
+
+    async def edit(self, **kwargs) -> None:
+        if self.id in self.channel.deleted:
+            raise discord.NotFound(type("R", (), {"status": 404, "reason": "", "headers": {}})(), "Unknown Message")
+        self.channel.edits.append((self.id, kwargs["embed"]))
+
+
+class LiveChannel(Channel):
+    def __init__(self, channel_id: int) -> None:
+        super().__init__(channel_id)
+        self.edits: list[tuple[int, discord.Embed]] = []
+        self.deleted: set[int] = set()
+
+    def get_partial_message(self, message_id: int) -> Header:
+        return Header(self, message_id)
+
+
+async def test_the_recap_replaces_the_cards_live_header_once(storage):
     event = night()
     recaps = CardRecaps(Espn(event), storage, clock=lambda: NOW)
-    news, live = Channel(1), Channel(2)
-    guild = Guild(news, live)
-    settings = GuildSettings(guild_id=1, news_channel_id=1, live_channel_id=2)
+    live = LiveChannel(2)
+    settings = GuildSettings(guild_id=1, live_channel_id=2)
+    await storage.save_live_thread(1, 2, event.id, 777)
 
-    assert await recaps.post(guild, settings, event) is True
-    assert await recaps.post(guild, settings, event) is False
-    assert len(news.sent) == 1 and news.sent[0].title == "📋 UFC 333: recap" and live.sent == []
+    assert await recaps.post(Guild(live), settings, event) is True
+    assert await recaps.post(Guild(live), settings, event) is False
+    (message_id, embed), = live.edits
+    assert message_id == 777, "a thread opened from a message shares its id"
+    assert embed.title == "📋 UFC 333: recap" and embed.description.endswith("is in the thread below.")
+    assert live.sent == [], "the header is the recap; nothing new is posted"
+
+
+async def test_without_a_header_the_recap_is_posted(storage):
+    event = night()
+    live = LiveChannel(2)
+    await storage.save_live_thread(1, 2, event.id, 777)
+    live.deleted.add(777)
+
+    assert await CardRecaps(Espn(event), storage, clock=lambda: NOW).post(Guild(live), GuildSettings(guild_id=1, live_channel_id=2), event)
+    assert [embed.title for embed in live.sent] == ["📋 UFC 333: recap"]
+    assert "thread" not in live.sent[0].description

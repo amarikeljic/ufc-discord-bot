@@ -21,7 +21,7 @@ from ..sources.espn import UFCData
 from ..sources.posters import PosterLookup
 from ..storage import Storage
 from ..util import normalise
-from .pickem import results_official
+from .pickem import results_in
 
 log = logging.getLogger(__name__)
 
@@ -271,7 +271,7 @@ class EventSyncer:
             if link is None:
                 continue
             card = await self.data.get_event(summary.id, ttl=LIVE_CARD_TTL)
-            if card is not None and results_official(card, now):
+            if card is not None and await results_in(self.data, self.storage, card, now):
                 finished.append((link[0], card))
         if not finished:
             return 0

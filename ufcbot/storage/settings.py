@@ -28,18 +28,17 @@ class SettingsStore(StoreBase):
             """
             INSERT INTO guild_config (
                 guild_id, sync_enabled, days_ahead, duration_minutes,
-                start_anchor, include_contender_series, announce_channel_id,
+                start_anchor, include_contender_series,
                 predictions_channel_id, schedule_channel_id,
                 tracking_since, live_channel_id, pickem_channel_id, rankings_channel_id,
                 rankings_include_women, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(guild_id) DO UPDATE SET
                 sync_enabled             = excluded.sync_enabled,
                 days_ahead               = excluded.days_ahead,
                 duration_minutes         = excluded.duration_minutes,
                 start_anchor             = excluded.start_anchor,
                 include_contender_series = excluded.include_contender_series,
-                announce_channel_id      = excluded.announce_channel_id,
                 predictions_channel_id   = excluded.predictions_channel_id,
                 schedule_channel_id      = excluded.schedule_channel_id,
                 tracking_since           = excluded.tracking_since,
@@ -56,7 +55,6 @@ class SettingsStore(StoreBase):
                 settings.duration_minutes,
                 settings.start_anchor,
                 int(settings.include_contender_series),
-                settings.news_channel_id,
                 settings.predictions_channel_id,
                 settings.schedule_channel_id,
                 settings.tracking_since.isoformat() if settings.tracking_since else None,
@@ -79,8 +77,7 @@ class SettingsStore(StoreBase):
 
     async def guilds_with_channels(self) -> list[GuildSettings]:
         return await self._guilds_where(
-            "announce_channel_id IS NOT NULL "
-            "OR predictions_channel_id IS NOT NULL OR schedule_channel_id IS NOT NULL "
+            "predictions_channel_id IS NOT NULL OR schedule_channel_id IS NOT NULL "
             "OR live_channel_id IS NOT NULL OR pickem_channel_id IS NOT NULL "
             "OR rankings_channel_id IS NOT NULL"
         )

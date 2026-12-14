@@ -124,13 +124,15 @@ def _tape_table(a: Fighter, b: Fighter, careers: dict[str, FighterCareer], odds:
     return code_table(a.display_name, b.display_name, rows) if rows else None
 
 
-def live_thread_embed(event: Event) -> discord.Embed:
-    """The header a card's live thread hangs off, posted once as coverage starts."""
-    embed = discord.Embed(title=truncate(f"🔴 {event.name} is live", 256), colour=LIVE_GOLD)
-    embed.description = (
-        "Every walkout and round is in the thread below.\n"
-        "Results post here as well."
-    )
+THREAD_NOTE = "🧵 Every walkout, round and result is in the thread below."
+
+
+def live_thread_embed(event: Event, status: tuple[str, ...] = (), *, over: bool = False) -> discord.Embed:
+    """The header a card's live thread hangs off: posted as coverage starts,
+    then edited to say where the card is (see ``features.live.card_status``)."""
+    title = f"🏁 {event.name}" if over else f"🔴 {event.name} is live"
+    embed = discord.Embed(title=truncate(title, 256), colour=LIVE_GOLD)
+    embed.description = "\n".join([*status, "", THREAD_NOTE] if status else [THREAD_NOTE])
     return stamp(embed)
 
 
@@ -202,9 +204,6 @@ def live_round_embed(
 
 
 SCORECARDS = "Judges' scorecards"
-# Said every time rather than left to be noticed: a reader expecting the rounds
-# should be told they do not exist, not left wondering whether they were cut.
-TOTALS_ONLY = "*Totals only: round-by-round scores weren't available.*"
 
 
 def scorecards_field(
@@ -235,7 +234,7 @@ def scorecards_field(
     if not rows:
         return None
     name = f"{SCORECARDS} at the stoppage" if stoppage else SCORECARDS
-    return name, code_table(first.display_name, second.display_name, rows) + "\n" + TOTALS_ONLY
+    return name, code_table(first.display_name, second.display_name, rows)
 
 
 def with_scorecards(

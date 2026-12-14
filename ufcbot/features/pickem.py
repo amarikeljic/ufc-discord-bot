@@ -24,6 +24,10 @@ from ..storage import Storage
 from ..util import format_odds, normalise
 from .tracking import VOID_AFTER
 
+# The key live coverage records once a fight's result has posted. Spelled out
+# rather than imported: the live module pulls in the embeds and the images.
+LIVE_RESULT = "result"
+
 log = logging.getLogger(__name__)
 
 STAKE = 100
@@ -104,15 +108,34 @@ def card_over(event: Event, now: datetime) -> bool:
     return event.start <= now and bool(fights) and all(bout.completed for bout in fights)
 
 
-def results_official(event: Event, now: datetime) -> bool:
+async def results_in(data: UFCData, storage: Storage, event: Event, now: datetime) -> bool:
     """Every fight on the card has a result, rather than enough time having passed.
 
     ``card_over`` gives up after twelve hours so a card whose last result never
     lands still closes. This is the stricter reading, for the things that should
     only happen once the night is genuinely finished.
+
+    ESPN's card only marks a fight done once it names a winner, so a draw or a
+    no contest never looks finished from the card alone. UFC 335's Hooper vs.
+    Padilla no contest held up its calendar entry and its recap that way. So a
+    fight also counts once live coverage has posted its result, and failing
+    that its own status is asked, main event first: on a card still under way
+    that is one request, for a main event that has not happened yet.
     """
     fights = event.fights
-    return bool(fights) and event.start <= now and all(bout.completed for bout in fights)
+    if not fights or event.start > now:
+        return False
+    waiting = [bout for bout in fights if not bout.completed]
+    if not waiting:
+        return True
+    posted = await storage.live_posted_many([bout.id for bout in waiting])
+    for bout in waiting:
+        if LIVE_RESULT in posted[bout.id]:
+            continue
+        await data.load_status(bout, ttl=60)
+        if not (bout.completed or bout.state == "post"):
+            return False
+    return True
 
 
 def lock_time(event: Event, bout: Bout) -> datetime:
@@ -126,6 +149,21 @@ def bout_status(event: Event, bout: Bout, now: datetime) -> str:
     if not bout.has_opponents or any(f.id not in bout.odds for f in bout.fighters[:2]):
         return NO_ODDS
     return OPEN
+
+
+def in_card_order(picks: list[PickemRecord], event: Event | None) -> list[PickemRecord]:
+    """Picks in the order the card lists its fights, main event first, as the board does.
+
+    Stored picks only know when their fight locked, so a part of the card that
+    locks at once came out in the order they were made. A pick on a fight no
+    longer on the card goes last; without the card, the stored order stands.
+    """
+    if event is None:
+        return list(picks)
+    position = {bout.id: index for index, bout in enumerate(event.ordered_bouts())}
+    last = len(position)
+    # sorted() is stable, so picks on the same fight keep their stored order.
+    return sorted(picks, key=lambda pick: position.get(pick.bout_id, last))
 
 
 def segment_locks(event: Event) -> list[tuple[str, datetime]]:

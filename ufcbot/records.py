@@ -22,11 +22,6 @@ class GuildSettings:
     duration_minutes: int = 240
     start_anchor: str = "main_card"
     include_contender_series: bool = False
-    news_channel_id: int | None = None
-    """Card changes, ratings moves, card recaps and the bot's own warnings.
-
-    Stored in the ``announce_channel_id`` column, its name from when it was a
-    calendar setting."""
     predictions_channel_id: int | None = None
     schedule_channel_id: int | None = None
     tracking_since: date | None = None
@@ -39,7 +34,6 @@ class GuildSettings:
     def has_channels(self) -> bool:
         return any(
             (
-                self.news_channel_id,
                 self.predictions_channel_id,
                 self.schedule_channel_id,
                 self.live_channel_id,

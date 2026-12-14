@@ -38,12 +38,10 @@ STATE_LIFETIME = timedelta(days=21)
 def news_channel(guild: discord.Guild, settings: GuildSettings) -> discord.TextChannel | None:
     """Where this server hears what changed: card changes, ratings moves, recaps, warnings.
 
-    The news channel when one is set and the bot can post in it. Without one,
-    the live channel and then the schedule one, so nothing is lost on a server
-    that never set it: that is where all of this went before there was a news
-    channel to send it to.
+    The live channel, or the schedule one where there is no live channel or the
+    bot cannot post in it.
     """
-    for channel_id in (settings.news_channel_id, settings.live_channel_id, settings.schedule_channel_id):
+    for channel_id in (settings.live_channel_id, settings.schedule_channel_id):
         channel = guild.get_channel(channel_id or 0)
         if not isinstance(channel, discord.TextChannel):
             continue

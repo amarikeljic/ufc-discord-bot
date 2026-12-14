@@ -522,7 +522,7 @@ whole thing again.
 
 Cards, fighters, results and live coverage all come from one undocumented feed, so if it
 goes away most of the bot goes quiet without saying why. The client records how every host
-is answering, and the hourly pass posts a warning to the news channel once ESPN
+is answering, and the hourly pass posts a warning to the live channel once ESPN
 has returned **nothing for three hours across at least twenty attempts**.
 
 Both thresholds exist to keep it quiet. ESPN drops connections and returns 500s most days,
@@ -896,7 +896,7 @@ for exactly this.
 Simulated over 180 days with no fights at all, the announcements go from 130 to 4, and all
 four are fighters ageing out at eighteen months.
 
-When a board moves, the move is posted to the news channel with its reason: a fighter's own
+When a board moves, the move is posted to the live channel with its reason: a fighter's own
 win or loss, a long layoff pulling their rating down, eighteen months without a fight, or
 somebody else's result pushing them along. Only
 the divisional boards are watched -- a server that leaves the women's divisions out has a
@@ -993,9 +993,13 @@ twelve-fight card that is about three requests every fifteen seconds instead of 
 
 A card posts about sixty messages, so each card gets a thread. The first time a card has
 something to post, the bot puts a header in the live channel ("UFC 335 is live") and opens
-a thread from it. Walkouts and rounds go in the thread. Results go in the thread and in the
-channel too, so anyone scrolling the channel sees the night's results, and anyone following
-the thread sees all of it. The thread archives itself a day after its last post.
+a thread from it. Walkouts, rounds and results all go in the thread, which archives itself a
+day after its last post.
+
+The header is the card's status. It names the fight on now and where it is: up next,
+walking out, round 2, "R1 → R2 · between rounds", or waiting on the result. It is edited
+only when that changes. Once every result is in it says the card is over, and when the
+card is settled it becomes the card's recap.
 
 Threads need the bot to have Create Public Threads and Send Messages in Threads in the
 live channel. Without them the card is covered in the channel as before, and the next card
@@ -1003,16 +1007,43 @@ uses a thread once the permissions are granted. If Discord refuses to open the t
 bot remembers that and keeps the card in the channel rather than posting a header for every
 fight. A thread deleted mid-card hands the rest of the card to the channel.
 
+## News from Reddit
+
+Every three minutes the bot reads the newest posts on r/MMA, where scoops from reporters'
+X and Instagram accounts are reposted within minutes, and puts up the ones that are news:
+
+- flaired as news (`REDDIT_FLAIRS`), with no wait for upvotes;
+- with a headline that says "UFC", names a big figure who is not a fighter (Dana White,
+  Hunter Campbell, Mick Maynard, Sean Shelby, Zuffa, TKO Group, Ari Emanuel, Mark Shapiro,
+  Joe Rogan, Jon Anik, the Contender Series), or names a fighter. Fighters are matched by
+  full name, from the fight dataset and everyone booked on an upcoming card, because a
+  surname alone is too often an ordinary word ("Green", "King");
+- not the same story as one put up in the last six hours: the same fighters, both sides
+  of a matchup named again by surname, or a headline that reads nearly the same. One
+  fighter named again is a new development and goes up.
+
+Pinned, NSFW and removed posts are never taken, nor anything over six hours old when
+first seen. The first check of a subreddit only records what is there, so turning the
+feed on does not post its last hundred stories. Each run logs the flairs it saw once, to
+check `REDDIT_FLAIRS` against what the subreddit actually uses.
+
 ## Card recap
 
-Once a card is settled, the bot posts one recap in each server's news channel: every result
+Once a card is settled, the header of the card's live thread is edited into its recap, so
+the thread stays attached under it: every result
 with how it ended, the model's record on the card, the biggest upset by closing odds, and the
 card's top three pick'em scores and best single pick. Settled means every fight has a
 result, the model's pick on each has been graded, and every pick'em pick has been scored.
 The model's grade waits for ESPN to say how a fight ended, so the recap can trail the last
-result by up to an hour.
+result by up to an hour. A server with no thread for the card, or whose header was
+deleted, gets the recap as a post of its own in the live channel.
 
-A card is only recapped within eighteen hours of its start, so a restart or a first deploy
+A draw or a no contest counts as a result. ESPN's card only marks a fight done once it
+names a winner, so the bot also counts a fight whose result went out live, or whose own
+status says it is over. UFC 335's no contest is how this was found: it held up that card's
+recap and kept its calendar entry open.
+
+A card is only recapped within thirty-six hours of its start, so a restart or a first deploy
 does not post last week's. Ratings moves are not in the recap: they come from the fight
 dataset, which lands a day or two after the card, and are posted on their own when it does.
 
@@ -1082,8 +1113,8 @@ python -m ufcbot.breakdown.backtest --since 2025-01-01
 Withdrawals and replacements are not in the play-by-play, which only covers a card while
 it is being fought. Instead the fights on each upcoming card are remembered and compared
 with the next reading, once an hour, so a change is found whenever it happens.
-Changes are posted to the news channel. A server that has not set one gets them in the
-live channel, or the schedule channel when there is no live channel either.
+Changes are posted to the live channel, or the schedule channel when there is no live
+channel set.
 
 Anything that would read as a fight being cancelled is only believed when the card read
 cleanly. A response missing a fight, or missing the fighters within one, is left alone

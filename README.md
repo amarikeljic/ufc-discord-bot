@@ -28,15 +28,18 @@ have done.
 - **Live coverage.** During a card: a preview as fighters walk out, with both fighters'
   tale of the tape and career stats, then stats after every round, and the official
   result with judges' scores. Previews and results include a side-by-side headshot
-  graphic. Each card gets its own thread in the live channel with all of it; results
-  also post in the channel itself, so the channel reads as the night's results. A result
-  redraws the picks and pick'em boards at once, so nothing on screen disagrees with the
-  live channel.
-- **News.** Card changes, ratings moves, card recaps and the bot's own warnings go to a
-  news channel, or to the live channel if no news channel is set.
-- **Card recap.** Once a card's last fight is graded, one post in the news channel: every
-  result with how it ended, the model's record on the card, the biggest upset by the
-  closing odds, and pick'em's top three and best pick on the card.
+  graphic. Each card gets its own thread in the live channel with all of it. The post
+  the thread hangs off shows which fight is on and which round, or the break between two.
+  A result redraws the picks and pick'em boards at once, so nothing on screen disagrees
+  with the live channel.
+- **Card recap.** Once a card's last fight is graded, the post the card's thread hangs off
+  becomes its recap: every result with how it ended, the model's record on the card, the
+  biggest upset by the closing odds, and pick'em's top three and best pick on the card.
+- **News.** Posts r/MMA flairs as news, as they are flaired, in the live channel: where
+  the scoops from X and Instagram turn up within minutes. Only headlines that say "UFC",
+  name a big UFC figure such as Dana White, or name a fighter go up, and a story posted
+  again is skipped. Each links its source and the Reddit thread. Needs a free Reddit app;
+  see Configuration.
 - **Card changes.** A fight coming off the card, a short-notice replacement or a bout
   added late is announced once upstream has said it twice — about an hour after it shows
   up, days before the card if that is when it happens. ESPN flips a bout between two
@@ -72,7 +75,7 @@ have done.
 | `/ufc pickem stats [member]` | Points, rank, win rate and card history |
 | `/ufc pickem picks <event>` | Everyone's picks for one card, fight by fight |
 | `/ufc server` | Latency, uptime, memory and how current the data is |
-| `/ufc channels set` | Choose channels for news, picks, schedule, live coverage, pick'em and ratings |
+| `/ufc channels set` | Choose channels for picks, schedule, live coverage, pick'em and ratings |
 | `/ufc channels refresh` / `clear` | Update every board now, or stop maintaining them |
 | `/ufc sync enable` / `disable` / `now` / `status` / `settings` | Discord scheduled events |
 | `/ufc model refresh` | Download new data and retrain (bot owner only) |
@@ -143,7 +146,7 @@ python bot.py
 **6. Set up channels** in your server, for example:
 
 ```
-/ufc channels set news:#fight-news predictions:#fight-picks schedule:#fight-calendar live:#fight-night pickem:#pickem rankings:#bot-rankings
+/ufc channels set predictions:#fight-picks schedule:#fight-calendar live:#fight-night pickem:#pickem rankings:#bot-rankings
 /ufc sync enable
 ```
 
@@ -198,6 +201,14 @@ All settings live in `.env`; see `.env.example` for descriptions.
 | `LOG_LEVEL` | `INFO` | Logging verbosity |
 | `LOG_DIR` | `logs` in `DATA_DIR` | Where the rotating log file goes; `off` for the console only |
 | `BACKUP_DIR` | empty | Where to copy the database after each card; empty for no copies |
+| `REDDIT_CLIENT_ID` / `REDDIT_CLIENT_SECRET` | empty | A Reddit "script" app, for the news feed; empty turns it off |
+| `REDDIT_SUBREDDIT` / `REDDIT_FLAIRS` | `MMA` / `news` | Where news comes from, and which post flairs count |
+
+To turn the news feed on, sign in to Reddit, open <https://www.reddit.com/prefs/apps>,
+choose **create another app**, pick **script**, give it any name and `http://localhost`
+as the redirect URI. The id is the string under the app's name; the secret is labelled.
+Put both in `.env` and redeploy. The first check only records what is already on the
+subreddit, so nothing old is posted.
 
 ## Data sources
 
@@ -208,6 +219,7 @@ All settings live in `.env`; see `.env.example` for descriptions.
 - **[Greco1899/scrape_ufc_stats](https://github.com/Greco1899/scrape_ufc_stats):**
   round-by-round fight statistics and fighter measurements from ufcstats.com.
 - **TheSportsDB:** optional event poster art.
+- **Reddit:** news from r/MMA, through a free app registration.
 
 These are unofficial sources whose formats can change. Failures are logged and the bot
 keeps running without the affected feature.

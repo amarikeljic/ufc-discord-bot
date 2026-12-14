@@ -9,10 +9,12 @@ Order for each fight: "Up next" as they walk out, stats at the end of every
 round including the last, then the result once the decision has been read out.
 
 Each card gets a thread in the live channel, opened from a header post the
-first time the card has something to say. Walkouts and rounds go in the thread;
-results go in the thread and in the channel too, so the channel itself reads as
-the night's results and the thread as the whole of it. Where a thread cannot be
-made the card is covered in the channel, as it was before there were threads.
+first time the card has something to say, and everything about the card goes
+in it: walkouts, rounds and results. The header is kept as the card's status
+-- which fight, which round, or the break between two -- and once the card is
+settled it becomes the card's recap (see ``features.recap``). Where a thread
+cannot be made the card is covered in the channel, as it was before there were
+threads.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 import discord
 
 from ..embeds import live_open_embed, live_result_embed, live_round_embed
+from ..embeds.common import join
 from ..embeds.images import IMAGE_NAME, MatchupImages
 from ..embeds.live import live_thread_embed, with_scorecards
 from ..models import Bout, Event
@@ -100,6 +103,30 @@ def _method_from_plays(plays: list[dict]) -> str | None:
     return None
 
 
+def card_status(bouts: list[Bout], current: Bout | None, plays: list[dict], *, walking_out: bool) -> tuple[str, ...]:
+    """What a card's header says: the fight on now and where it is, as lines.
+
+    ``bouts`` are in the order they are fought and ``current`` is the first of
+    them without a posted result, or None once every result is in. A thread is
+    only opened once the card has something to post, so there is always a
+    fight to name until then.
+    """
+    if current is None:
+        return ("✅ **Card over.** The recap goes here once every pick is graded.",)
+    marks = [p for p in plays if p["type"] in ("Round Start", "Round End", "Fight Over")]
+    last = marks[-1] if marks else None
+    if last is None:
+        state = "Walking out" if walking_out else "Up next"
+    elif last["type"] == "Round Start":
+        state = f"Round {last['period']}"
+    elif last["type"] == "Round End" and (not current.rounds or last["period"] < current.rounds):
+        state = f"R{last['period']} → R{last['period'] + 1} · between rounds"
+    else:
+        state = "Fight over · waiting on the result"
+    where = join([current.segment, f"fight {bouts.index(current) + 1} of {len(bouts)}"])
+    return (f"🥊 **{current.matchup}**", f"{state} · {where}")
+
+
 def stats_edge(a: dict[str, float], b: dict[str, float]) -> int:
     """1 if the numbers favour A, -1 for B, 0 if too close to call. Not a judge's score."""
 
@@ -131,6 +158,9 @@ class LiveCoverage:
         # (live channel id, event id) -> the card's thread there, or None to
         # post in the channel. Only cards being covered right now are kept.
         self._threads: dict[tuple[int, str], discord.Thread | None] = {}
+        # (live channel id, event id) -> the status the card's header shows, so
+        # it is only edited when that changes.
+        self._status: dict[tuple[int, str], tuple[str, ...]] = {}
 
     async def active_events(self) -> list[Event]:
         now = self.clock()
@@ -150,8 +180,9 @@ class LiveCoverage:
         posted = 0
         active = await self.active_events()
         watching = {summary.id for summary in active}
-        for key in [key for key in self._threads if key[1] not in watching]:
-            del self._threads[key]
+        for cache in (self._threads, self._status):
+            for key in [key for key in cache if key[1] not in watching]:
+                del cache[key]
         for summary in active:
             event = await self.data.get_event(summary.id, ttl=LIVE_TTL)
             if event is None:
@@ -180,7 +211,43 @@ class LiveCoverage:
                         await self._add_scorecards(event, bout, channels)
                     except Exception:  # never worth the rest of the card
                         log.exception("Adding the scorecards failed for %s", bout.matchup)
+            try:
+                await self._show_status(event, bouts, channels)
+            except Exception:  # the header is a nicety; the posts are what matter
+                log.exception("Updating the live header for %s failed", event.name)
         return posted
+
+    async def _show_status(self, event: Event, bouts: list[Bout], channels: list[discord.abc.Messageable]) -> None:
+        """Edit each thread's header to say where the card is, when that has changed.
+
+        ``bouts`` are in the order they are fought. Once every result is in the
+        header says so, and the recap replaces it when the card is settled. A
+        process that never saw the card under way leaves a finished card's
+        header alone, since by then it may already be the recap."""
+        done = await self.storage.live_posted_many([bout.id for bout in bouts])
+        current = next((bout for bout in bouts if RESULT not in done[bout.id]), None)
+        plays: list[dict] = []
+        if current is not None:
+            now = self.clock()
+            plays = [
+                p for p in await self.data.load_plays(current, ttl=LIVE_TTL)
+                if p["wallclock"] is None or p["wallclock"] <= now
+            ]
+        status = card_status(bouts, current, plays, walking_out=current is not None and "open" in done[current.id])
+        embed = live_thread_embed(event, status, over=current is None)
+        for channel in channels:
+            thread = await self._thread(event, channel, create=False)
+            key = (getattr(channel, "id", 0), event.id)
+            if thread is None or self._status.get(key) == status:
+                continue
+            if current is None and key not in self._status:
+                continue
+            try:
+                await channel.get_partial_message(thread.id).edit(embed=embed)
+            except discord.HTTPException as exc:
+                log.debug("Could not update the live header for %s: %r", event.name, exc)
+                continue
+            self._status[key] = status
 
     @staticmethod
     def _in_play(pending: list[Bout]) -> list[Bout]:
@@ -340,7 +407,7 @@ class LiveCoverage:
         image = await self._matchup(bout, winner_id=winner.id if winner else None)
         if image:
             embed.set_image(url=f"attachment://{IMAGE_NAME}")
-        sent = await self._send(await self._destinations(event, channels, result=True), embed=embed, image=image)
+        sent = await self._send(await self._destinations(event, channels), embed=embed, image=image)
         await self.storage.mark_live_posted(bout.id, RESULT)
         if method in DECISIONS and not scorecards and sent:
             # Posted now rather than held for them; the same message is edited
@@ -401,22 +468,10 @@ class LiveCoverage:
         if not await self.storage.live_messages(bout.id, RESULT):
             await self.storage.mark_live_posted(bout.id, CARDS_DONE)
 
-    async def _destinations(
-        self, event: Event, channels: list[discord.abc.Messageable], *, result: bool = False
-    ) -> list[discord.abc.Messageable]:
+    async def _destinations(self, event: Event, channels: list[discord.abc.Messageable]) -> list[discord.abc.Messageable]:
         """Where a post about ``event`` goes: each channel's thread for the card,
-        and the channel as well for a result. The channel alone where there is
-        no thread."""
-        destinations: list[discord.abc.Messageable] = []
-        for channel in channels:
-            thread = await self._thread(event, channel)
-            if thread is None:
-                destinations.append(channel)
-            elif result:
-                destinations.extend((channel, thread))
-            else:
-                destinations.append(thread)
-        return destinations
+        or the channel itself where there is no thread."""
+        return [await self._thread(event, channel) or channel for channel in channels]
 
     async def _thread(
         self, event: Event, channel: discord.abc.Messageable, *, create: bool = True
@@ -548,8 +603,7 @@ class LiveCoverage:
         """Post to every destination. Returns the messages that went out.
 
         A thread that has been deleted or locked under the bot hands its post to
-        the channel it was in, unless that channel is getting the post anyway,
-        and the rest of the card goes to the channel."""
+        the channel it was in, and the rest of the card goes to the channel."""
         sent: list[discord.Message] = []
         queue = list(channels)
         while queue:

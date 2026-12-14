@@ -40,7 +40,6 @@ RESULT_ICON = {"win": "✅", "loss": "❌", "void": "➖", None: "⏳"}
 # The three states of a fight's price, as the board says them. A known price
 # needs no label; the other two do, so neither can be mistaken for the first.
 NOT_POSTED = "Odds not posted yet"
-FIGHT_TIMES = "🕒 Fight times are estimates, to five minutes, and move as the card runs"
 
 
 def _lock_lines(event: Event, now: datetime) -> list[str]:
@@ -170,8 +169,7 @@ def pickem_board_embed(
     the picks channel is not set up.
 
     ``starts`` are estimated first bells (see ``features.timing``) for the
-    fights that have not begun. Nobody publishes a time for each fight, so the
-    board says they are estimates once, at the top.
+    fights that have not begun, shown with a ≈ to say they are estimates.
     """
     starts = starts or {}
     embed = discord.Embed(
@@ -180,9 +178,8 @@ def pickem_board_embed(
         colour=PICKEM_TEAL,
     )
     lines = [f"🗓️ {discord.utils.format_dt(event.start, 'F')}", *_lock_lines(event, now)]
-    lines.append(f"👥 {players} playing" if players else "👥 Be the first to pick")
-    if starts:
-        lines.append(FIGHT_TIMES)
+    if players:
+        lines.append(f"👥 {players} playing")
     lines += ["", "Right pick: points from the odds", "Underdogs pay more · wrong pick: -100"]
     embed.description = "\n".join(lines)
 
