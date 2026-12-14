@@ -33,8 +33,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from .birthdates import age_on
 from .career import ELO_START, Ledger
-from .strength import CENTRE
+from .strength import CENTRE, ESTABLISHED
 
 # Divisions in the order they are usually listed, lightest first.
 DIVISION_ORDER = (
@@ -95,11 +96,14 @@ MIN_FIGHTS = 2
 # number what a regularisation constant used to imply. Khabib, at thirteen, is
 # the shortest career it admits.
 #
-# It costs the thinnest divisions. Exactly one woman has had twelve UFC
-# featherweight fights, so that board is one name long. That is true, and a
-# board saying otherwise would be lowering the bar for a division rather than
-# for a reason.
-ALL_TIME_MIN_FIGHTS = 12
+# Five, by request in December 2026, after samples from fifteen down to two.
+# Twelve cost the short great careers -- Cormier, Rousey, Cyborg, Du Plessis,
+# Topuria -- and left women's featherweight one name long and women's flyweight
+# at thirteen. Five lets them in and fills the women's boards; below it,
+# four-fight records start pushing out Liddell and Miesha Tate, which an
+# all-time list should not do. The length preference that remains is the fit's
+# own shrinkage, which holds a short record back.
+ALL_TIME_MIN_FIGHTS = 5
 # What a belt is worth on an all-time board, in rating points.
 #
 # A rating cannot say "beat him three times", because it is transitive: it adds
@@ -198,25 +202,43 @@ def rating_on(ledger: Ledger, on: date, division: str | None = None) -> int:
     tenfold change in the odds every 400 points, so the fade is the same
     arithmetic either way.
 
-    Pound for pound still reads the running rating, which is what a career-long
-    number is good at.
+    Pound for pound reads the same fit, without the carry-over; see
+    pound_for_pound_on.
     """
     rating = ledger.rating_in(division) if division is not None else ledger.elo
-    last = ledger.last_fight_in(division)
+    return round(_faded(rating, ledger.last_fight_in(division), on))
+
+
+def _faded(rating: float, last: date | None, on: date) -> float:
+    """A rating's margin over the start, halved for each half-life out past the grace."""
     if last is None:
-        return round(rating)
+        return rating
     idle = (on - last) - DECAY_GRACE
     if idle <= timedelta(0):
-        return round(rating)
-    kept = 0.5 ** (idle / DECAY_HALF_LIFE)
-    return round(ELO_START + (rating - ELO_START) * kept)
+        return rating
+    return ELO_START + (rating - ELO_START) * 0.5 ** (idle / DECAY_HALF_LIFE)
 
 
 def pound_for_pound_on(ledger: Ledger, on: date) -> int:
     """What a fighter is worth across every division, today.
 
-    Each divisional rating counts by how far it sits above where it started,
-    and the total fades on how long the fighter has been out altogether.
+    Each division counts by how far the fighter's rating there sits above the
+    middle, faded for how long he has been away from it.
+    The rating is the current boards' own -- finishes counted for more -- as he
+    earned it in that division alone (Ledger.division_earned), without the
+    carry-over a newcomer gets. With it a man who moved was counted twice, his
+    carried rating in the new division being mostly his old one again: Lopes
+    went first and Michael Page sixth.
+
+    His best division counts in full. Every other one counts by how many fights
+    he has had there, in full at strength.ESTABLISHED: one fight at a new
+    weight is one result, however big. Without that Lopes, on one lightweight
+    win over Oliveira, sat above Makhachev and Volkanovski.
+
+    Each division fades on its own clock, from the last fight there, as it does
+    on that division's board. On one career-wide clock a division left years ago
+    kept its full value while he kept fighting elsewhere, and Holland, Chiesa
+    and Bryce Mitchell made the top fifteen on old work.
 
     Added rather than averaged, so two divisions genuinely beat one and a
     division entered but not won in adds nothing rather than subtracting.
@@ -224,22 +246,21 @@ def pound_for_pound_on(ledger: Ledger, on: date) -> int:
     for turning up, and a journeyman who had moved twice would outscore a
     champion who never needed to.
 
-    Faded on the whole career rather than per division, which matters for the
-    fighters this board exists to rank. Makhachev's lightweight years fade the
-    moment he moves to welterweight if each division fades on its own, so
-    winning a second belt would drop him down a pound-for-pound board for
-    having done more. One clock, on whether he is still fighting at all.
-
     Printed on the same scale as a rating by sitting the total back on top of
     ELO_START, so +300 in one division and +100 in another shows 1400 -- a
     number no single divisional board can reach, which is the point.
     """
-    gained = ledger.divisional_gain
-    last = ledger.last_fight
-    if last is not None:
-        idle = (on - last) - DECAY_GRACE
-        if idle > timedelta(0):
-            gained *= 0.5 ** (idle / DECAY_HALF_LIFE)
+    margins = sorted(
+        (
+            (max(0.0, _faded(rating, ledger.last_fight_in(division), on) - ELO_START), division)
+            for division, rating in ledger.division_earned.items()
+        ),
+        reverse=True,
+    )
+    gained = sum(
+        margin * (1.0 if i == 0 else min(1.0, ledger.fights_in(division) / ESTABLISHED))
+        for i, (margin, division) in enumerate(margins)
+    )
     return round(ELO_START + gained)
 
 
@@ -253,11 +274,6 @@ def is_fading(ledger: Ledger, on: date, division: str | None = None) -> bool:
     """
     last = ledger.last_fight_in(division)
     return last is not None and (on - last) > DECAY_GRACE
-
-
-def age_on(born: date, on: date) -> int:
-    """Whole years old on a date."""
-    return on.year - born.year - ((on.month, on.day) < (born.month, born.day))
 
 
 def _losses_counted(ledger: Ledger) -> int:

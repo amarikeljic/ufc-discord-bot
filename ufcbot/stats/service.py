@@ -27,7 +27,7 @@ from pathlib import Path
 
 from ..models import Event
 from ..util import normalise
-from . import belts
+from . import belts, birthdates
 from .career import NO_REMATCH, FighterInfo, Ledger, Rematch, rematch_between
 from .features import fighter_features
 from .names import NameIndex
@@ -176,6 +176,7 @@ class StatsService:
         self._card_picks.clear()
         self.last_error = None
         self._apply_belt_changes()
+        self._apply_birthdates()
 
     def _apply_belt_changes(self) -> None:
         """Lay the hand-kept belt changes over the ones the fight data implies.
@@ -200,6 +201,18 @@ class StatsService:
         for key, ledger in self.careers.ledgers.items():
             ledger.champion_of = holders.get(key)
         self.careers.champions = champions
+
+    def _apply_birthdates(self) -> None:
+        """Lay the hand-kept birth date corrections over the tale of the tape.
+
+        Only the boards read these, for the past-prime rule; see
+        ``stats.birthdates`` for the format."""
+        if self.careers is None:
+            return
+        for complaint in birthdates.apply(
+            self.careers.ledgers, birthdates.load(self.data_dir), resolve=self.resolve
+        ):
+            log.warning("Birth date override: %s", complaint)
 
     # -- refresh -------------------------------------------------------------
 

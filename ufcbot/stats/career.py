@@ -24,7 +24,7 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 from ..util import normalise
-from . import strength
+from . import birthdates, strength
 from .graph import SAFE_GAP as GRAPH_SAFE_GAP
 from .graph import Graph
 from .techniques import METHODS
@@ -312,6 +312,11 @@ class Ledger:
     a finish counting for more than a decision (strength.FINISH_WEIGHT) and a
     newcomer to a division carrying part of his rating from the ones he came
     from (strength.carried_over). Read it through :meth:`rating_in`."""
+    division_earned: dict[str, float] = field(default_factory=dict)
+    """What pound for pound adds up: the current boards' fit, finishes weighted,
+    without the carry-over. What a fighter earned in each division on that
+    division's fights alone, so a man who moved is not counted twice -- his
+    carried rating in the new division is mostly his old one again."""
     born: date | None = None
     """Date of birth, from the tale of the tape, for the boards' past-prime rule."""
     last_four: tuple[tuple[str, bool], ...] = ()
@@ -1101,13 +1106,18 @@ def build_history(
         division: strength.fit(bouts, weights=weights_by_division[division])
         for division, bouts in decided_by_division.items()
     }
+    for division, ratings in current.items():
+        for key, value in ratings.items():
+            history.ledgers[key].division_earned[division] = value
     carried = strength.carried_over(current, decided_by_division, division_fights, weights_by_division)
     for division, ratings in carried.items():
         for key, value in ratings.items():
             history.ledgers[key].division_rating[division] = value
     for key, ledger in history.ledgers.items():
         info = dataset.fighters.get(key)
-        ledger.born = info.dob if info is not None else None
+        born = info.dob if info is not None else None
+        # A date that could not be right is no date: see stats.birthdates.
+        ledger.born = born if birthdates.plausible(born, ledger.first_fight) else None
     history.champions = dict(champion)
     for division, key in champion.items():
         history.ledgers[key].champion_of = division

@@ -86,8 +86,9 @@ def rated(
         # rating would be a fighter who has never fought in the division it says
         # he is in, which the boards correctly refuse to rank.
         ledger.division_elo[division] = elo
-        # What the boards rank on; the running rating is pound for pound's.
+        # What the boards rank on, and what pound for pound adds up.
         ledger.division_strength[division] = elo
+        ledger.division_earned[division] = elo
         ledger.fights_by_division[division] = fights
         ledger.last_fight_by_division[division] = ledger.last_fight
     if defences:
@@ -1218,8 +1219,9 @@ def two_division(name: str, *, here: tuple[str, float, int], there: tuple[str, f
     ledger.last_fight = TODAY - timedelta(days=30)
     for division, elo, fights in (here, there):
         ledger.division_elo[division] = elo
-        # What the boards rank on; the running rating is pound for pound's.
+        # What the boards rank on, and what pound for pound adds up.
         ledger.division_strength[division] = elo
+        ledger.division_earned[division] = elo
         ledger.fights_by_division[division] = fights
         ledger.last_fight_by_division[division] = ledger.last_fight
         ledger.fights += fights
@@ -1273,8 +1275,9 @@ def test_a_division_fades_from_the_last_fight_held_in_it():
         ("Welterweight", 1200, 10, 365 * 3),
     ):
         ledger.division_elo[division] = elo
-        # What the boards rank on; the running rating is pound for pound's.
+        # What the boards rank on, and what pound for pound adds up.
         ledger.division_strength[division] = elo
+        ledger.division_earned[division] = elo
         ledger.fights_by_division[division] = fights
         ledger.last_fight_by_division[division] = TODAY - timedelta(days=ago)
 
@@ -1298,6 +1301,25 @@ def test_pound_for_pound_adds_up_what_was_proved_in_each_division():
     assert pound_for_pound_on(both, TODAY) == 1300, "+200 and +100"
     assert pound_for_pound_on(one, TODAY) == 1250, "+250 and nothing"
     assert pound_for_pound_on(both, TODAY) > pound_for_pound_on(one, TODAY)
+
+
+def test_a_second_division_counts_by_the_fights_there():
+    """One big win at a new weight is one result: a sixth of it at one fight,
+    all of it at six. The best division always counts in full."""
+    one_fight = two_division("Lopes", here=("Featherweight", 1400, 9), there=("Lightweight", 1240, 1))
+    six_fights = two_division("Islam", here=("Lightweight", 1400, 16), there=("Welterweight", 1240, 6))
+
+    assert pound_for_pound_on(one_fight, TODAY) == 1440, "+400 and a sixth of +240"
+    assert pound_for_pound_on(six_fights, TODAY) == 1640, "+400 and all of +240"
+
+
+def test_a_carried_rating_is_not_counted_again():
+    """Pound for pound adds what was earned in each division, not the rating a
+    mover carried in, which is mostly the old division again."""
+    mover = two_division("Mover", here=("Featherweight", 1400, 9), there=("Lightweight", 1000, 6))
+    mover.division_rating["Lightweight"] = 1300  # carried in
+
+    assert pound_for_pound_on(mover, TODAY) == 1400
 
 
 def test_turning_up_in_a_third_division_is_worth_nothing_by_itself():

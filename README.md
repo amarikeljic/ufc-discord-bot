@@ -59,8 +59,9 @@ have done.
   number go to whoever showed it most recently. A fighter who changes division is on
   both boards and carries part of their rating into the new one, and anyone 35 or older
   who lost two of their last four, not all of them for a belt, is left off as past
-  their prime. At any age, three losses in the last four is off as well. A win by KO or
-  submission counts 1.3 times a decision. The model walks its own copy of this
+  their prime. At any age, three losses in the last four is off as well. A win by finish
+  counts 1.3 times a decision. Pound for pound adds what a fighter earned in each
+  division, a second division counting by the fights there, full at six. The model walks its own copy of this
   rating at a different learning rate; the boards are not what it trains on.
 - **Discord scheduled events.** Every upcoming card mirrored into your server's events,
   and ended as soon as the card's last result is in rather than hours later. A card with

@@ -232,22 +232,14 @@ fought out there the more inflation they bring. That is why the *count* of profe
 fights is a feature beside the rating: it lets the model fit the discount rather than have
 one imposed.
 
-**The all-time boards ask for twelve UFC fights,** and that is where the longevity
-preference lives. The strength fit's shrinkage used to carry it: it shipped at 1.0 because
-the resulting list looked right, which is a view about how much a short career should count
-wearing a statistical parameter's clothes. Cross-validation on held-out bouts says 0.25 --
-0.653 against 0.664 at 1.0, a clean interior minimum -- so the fit uses that now and the
-preference is stated as a number instead. At the honest shrinkage, five fights let Du
-Plessis at 10-1, Evloev at 10-0 and Topuria at 9-1 into the top twelve all time, over
-Anderson Silva. Twelve produces the same ten names the old setting did, in a different
-order, and Khabib at thirteen is the shortest career it admits.
-
-It costs the thinnest divisions, and costs them more now that the minimum counts fights in
-the division rather than fights in total. **Women's featherweight has no board at all**: the
-most experienced woman ever to fight at the weight is Norma Dumont on seven, and she last
-did it in 2023, so the division fails the all-time minimum and the activity window alike.
-Twenty-six women have fought there and not one has a featherweight career to rank. A board
-that said otherwise would be scoring them for work done a division below.
+**The all-time boards ask for five UFC fights in the division.** The strength fit's shrinkage
+is set by cross-validation on held-out bouts (0.25: 0.653 against 0.664 at 1.0, a clean
+interior minimum), so it holds a short record back by exactly as much as the data supports
+and no more. The minimum used to be twelve, as a stated preference for long careers, and it
+cost the short great ones: Cormier, Rousey, Cyborg, Du Plessis and Topuria were all missing,
+women's featherweight was one name long and women's flyweight thirteen. Samples from fifteen
+down to two settled on five in December 2026. It lets those careers in and fills the women's
+boards; below five, four-fight records start pushing out Liddell and Miesha Tate.
 
 **The database is backed up at the end of each card if you say where.** `BACKUP_DIR` is
 empty by default and nothing is written. Pointed somewhere, the pass that grades the last
@@ -611,6 +603,12 @@ still fighting for titles is not past it. One non-title loss is enough to count 
 the BMF belt is not a title. A reigning champion is always kept, and a fighter with no date
 of birth on file is never taken off by this.
 
+Ages come from the tale of the tape, matched to a career by name, so a typo or a name clash
+can hand a fighter someone else's birthday: ufcstats lists two Jean Silvas, born 1977 and
+1996. A date that would make a fighter younger than 17 or older than 45 at their UFC debut
+is dropped rather than believed. `birthdates.json` in the data directory corrects one by
+hand, in the same spirit as `belts.json`; see `stats/birthdates.py` for the format.
+
 **At any age, three losses in the last four is off as well**, on the same terms: not when
 every loss was for a belt, and never a reigning champion. In December 2026 that took ten
 more fighters, all 31 to 34, among them Sandhagen, Buckley, Spivac and Tuivasa. Heavyweight
@@ -859,12 +857,26 @@ rating puts him thirtieth of sixty-one. A board that said otherwise would be inv
 number for him, and a welterweight board with no welterweight champion on it is worse than
 one that shows where two fights actually place him.
 
-**Pound for pound adds up what a fighter proved in each division** — how far each divisional
-rating sits above where it started — and fades the total on how long they have been out
-altogether. Adding the ratings themselves would pay about a thousand a division for turning
-up, and rank a journeyman who had moved twice over a champion who never needed to. Fading
-each division on its own clock instead would drop a fighter for winning a second belt, since
-the division he left starts fading the moment he leaves it.
+**Pound for pound adds up what a fighter proved in each division**: how far their rating
+in each sits above the middle, on the same fit as the division boards with finishes counted
+for more. Four rules shape it, each from a sample of the real board in December 2026:
+
+- **What was earned there, not what was carried in.** A fighter new to a division carries
+  part of their old rating into it on that division's board, and adding that carried
+  rating counted the old division twice: Diego Lopes went first and Michael Page sixth.
+  Pound for pound reads each division's fit without the carry-over.
+- **A second division counts by the fights there**, in full at six, the same point where
+  carry-over stops. The best division always counts in full. One win at a new weight is one
+  result however big it was: Lopes's first-round KO of Oliveira, his only lightweight fight,
+  was worth 253 by itself and put him above Makhachev and Volkanovski. It now counts a sixth.
+- **Each division fades on its own clock**, as on its board. On one career-wide clock a
+  division left years ago kept its full value while the fighter kept fighting elsewhere, and
+  Kevin Holland, Michael Chiesa and Bryce Mitchell made the top fifteen on old work.
+- **Added, not averaged.** Two proven divisions beat one, and a division entered but not won
+  in adds nothing rather than subtracting. Adding the ratings themselves would pay about a
+  thousand a division for turning up.
+
+That puts Makhachev first and Volkanovski second, then Du Plessis, Pereira and Page.
 
 Records on the board count UFC fights only, which is all the dataset has: a fighter with a
 long road career shows fewer wins here than their MMA record.
