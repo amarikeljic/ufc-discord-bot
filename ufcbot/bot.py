@@ -95,7 +95,7 @@ class UFCBot(commands.Bot):
         self.ratingswatch = RatingsWatch(self.storage)
         self.recaps = CardRecaps(self.data, self.storage)
         self.news: NewsFeed | None = None
-        if config.news_enabled:
+        if config.enable_news:
             self.news = NewsFeed(
                 RedditClient(config.reddit_client_id, config.reddit_client_secret, user_agent=config.reddit_user_agent),
                 self.storage,

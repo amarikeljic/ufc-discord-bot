@@ -38,8 +38,7 @@ have done.
 - **News.** Posts r/MMA flairs as news, as they are flaired, in the live channel: where
   the scoops from X and Instagram turn up within minutes. Only headlines that say "UFC",
   name a big UFC figure such as Dana White, or name a fighter go up, and a story posted
-  again is skipped. Each links its source and the Reddit thread. Needs a free Reddit app;
-  see Configuration.
+  again is skipped. Each links its source and the Reddit thread. Needs no Reddit account.
 - **Card changes.** A fight coming off the card, a short-notice replacement or a bout
   added late is announced once upstream has said it twice — about an hour after it shows
   up, days before the card if that is when it happens. ESPN flips a bout between two
@@ -201,14 +200,12 @@ All settings live in `.env`; see `.env.example` for descriptions.
 | `LOG_LEVEL` | `INFO` | Logging verbosity |
 | `LOG_DIR` | `logs` in `DATA_DIR` | Where the rotating log file goes; `off` for the console only |
 | `BACKUP_DIR` | empty | Where to copy the database after each card; empty for no copies |
-| `REDDIT_CLIENT_ID` / `REDDIT_CLIENT_SECRET` | empty | A Reddit "script" app, for the news feed; empty turns it off |
+| `ENABLE_NEWS` | `true` | The r/MMA news feed, read from Reddit's public feed |
+| `REDDIT_CLIENT_ID` / `REDDIT_CLIENT_SECRET` | empty | Optional Reddit "script" app, for looser rate limits |
 | `REDDIT_SUBREDDIT` / `REDDIT_FLAIRS` | `MMA` / `news` | Where news comes from, and which post flairs count |
 
-To turn the news feed on, sign in to Reddit, open <https://www.reddit.com/prefs/apps>,
-choose **create another app**, pick **script**, give it any name and `http://localhost`
-as the redirect URI. The id is the string under the app's name; the secret is labelled.
-Put both in `.env` and redeploy. The first check only records what is already on the
-subreddit, so nothing old is posted.
+The news feed's first check only records what is already on the subreddit, so turning
+it on posts nothing old.
 
 ## Data sources
 
@@ -219,7 +216,7 @@ subreddit, so nothing old is posted.
 - **[Greco1899/scrape_ufc_stats](https://github.com/Greco1899/scrape_ufc_stats):**
   round-by-round fight statistics and fighter measurements from ufcstats.com.
 - **TheSportsDB:** optional event poster art.
-- **Reddit:** news from r/MMA, through a free app registration.
+- **Reddit:** news from r/MMA, through its public feed. No account is needed.
 
 These are unofficial sources whose formats can change. Failures are logged and the bot
 keeps running without the affected feature.

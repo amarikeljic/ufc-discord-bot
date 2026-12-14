@@ -1,9 +1,14 @@
-"""The newest posts on a subreddit, through Reddit's API with an app-only token.
+"""The newest posts on a subreddit, from Reddit's public feed or its API.
 
-Reddit no longer answers anonymous reads of its JSON reliably, so this signs in
-as an app: a "script" app registered at reddit.com/prefs/apps gives a client id
-and secret, and those buy an hour-long token that reads public subreddits. It
-never signs in as a user and never posts anything.
+Without credentials this reads the subreddit's public JSON feed, the same
+listing its RSS feed comes from but with each post's flair, which the news
+filter needs. Reddit limits that to a few requests a minute per address; one
+every three minutes is well inside it. Reddit stopped handing out API apps to
+most accounts, so this is the normal way in.
+
+With a "script" app's client id and secret it signs in as that app instead and
+reads the API, which Reddit limits far more loosely. Either way it only ever
+reads: it never signs in as a user and never posts anything.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ log = logging.getLogger(__name__)
 
 TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
 API = "https://oauth.reddit.com"
+PUBLIC = "https://www.reddit.com"
 # Asked for again this long before Reddit says it runs out.
 TOKEN_MARGIN = 60
 
@@ -73,8 +79,8 @@ def parse_post(data: dict) -> RedditPost | None:
 
 
 class RedditClient:
-    def __init__(self, client_id: str, client_secret: str, *, user_agent: str, timeout: int = 20) -> None:
-        self._auth = aiohttp.BasicAuth(client_id, client_secret)
+    def __init__(self, client_id: str = "", client_secret: str = "", *, user_agent: str, timeout: int = 20) -> None:
+        self._auth = aiohttp.BasicAuth(client_id, client_secret) if client_id and client_secret else None
         self._user_agent = user_agent
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._session: aiohttp.ClientSession | None = None
@@ -110,13 +116,21 @@ class RedditClient:
         self._token_until = time.monotonic() + max(60, int(payload.get("expires_in") or 3600) - TOKEN_MARGIN)
         return token
 
+    @property
+    def signed_in(self) -> bool:
+        return self._auth is not None
+
     async def newest(self, subreddit: str, *, limit: int = 100) -> list[RedditPost]:
         """The subreddit's newest posts, oldest first."""
-        token = await self._bearer()
-        url = f"{API}/r/{subreddit}/new"
+        if self.signed_in:
+            url = f"{API}/r/{subreddit}/new"
+            headers = {"Authorization": f"Bearer {await self._bearer()}"}
+        else:
+            url = f"{PUBLIC}/r/{subreddit}/new.json"
+            headers = {}
         try:
             async with self._session_now().get(
-                url, params={"limit": str(limit), "raw_json": "1"}, headers={"Authorization": f"Bearer {token}"}
+                url, params={"limit": str(limit), "raw_json": "1"}, headers=headers
             ) as response:
                 if response.status == 401:
                     self._token = None  # expired early; the next poll signs in again

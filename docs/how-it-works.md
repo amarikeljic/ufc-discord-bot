@@ -1022,6 +1022,12 @@ X and Instagram accounts are reposted within minutes, and puts up the ones that 
   of a matchup named again by surname, or a headline that reads nearly the same. One
   fighter named again is a new development and goes up.
 
+It reads r/MMA's public JSON feed, the listing its RSS feed is made from but with each
+post's flair, so it needs no Reddit account. Reddit stopped giving out API apps to most
+accounts; one set in `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET` is used if there is one,
+for its looser rate limits. Reddit allows the public feed a few requests a minute, and the
+bot makes one every three.
+
 Pinned, NSFW and removed posts are never taken, nor anything over six hours old when
 first seen. The first check of a subreddit only records what is there, so turning the
 feed on does not post its last hundred stories. Each run logs the flairs it saw once, to

@@ -37,6 +37,10 @@ def _guild_ids(name: str) -> list[int]:
     return ids
 
 
+# Reddit asks every client to say what it is; a browser's string gets refused.
+REDDIT_USER_AGENT = "linux:ufc-discord-bot:1.0 (Discord bot reading r/MMA news)"
+
+
 @dataclass(slots=True)
 class Config:
     token: str
@@ -65,17 +69,16 @@ class Config:
     log_dir: str = ""
     """Where the rotating log file goes. Defaults to ``logs`` in the data
     directory; ``off`` logs to the console only."""
+    enable_news: bool = True
+    """The r/MMA news feed."""
     reddit_client_id: str = ""
     reddit_client_secret: str = ""
-    """A Reddit "script" app's id and secret. The news feed is off without them."""
+    """A Reddit "script" app's id and secret, if there is one. Without them the
+    feed reads Reddit's public feed, which needs nothing."""
     reddit_subreddit: str = "MMA"
     reddit_flairs: tuple[str, ...] = ("news",)
     """Post flairs the news feed takes, matched ignoring case and punctuation."""
-    reddit_user_agent: str = "linux:ufc-discord-bot:1.0"
-
-    @property
-    def news_enabled(self) -> bool:
-        return bool(self.reddit_client_id and self.reddit_client_secret)
+    reddit_user_agent: str = REDDIT_USER_AGENT
 
     @classmethod
     def load(cls) -> Config:
@@ -108,13 +111,14 @@ class Config:
             status_host=os.getenv("STATUS_HOST", "127.0.0.1").strip() or "127.0.0.1",
             status_port=max(0, min(65535, _int("STATUS_PORT", 8788))),
             log_dir=_log_dir(os.getenv("LOG_DIR", ""), os.getenv("DATA_DIR", "data").strip() or "data"),
+            enable_news=_bool("ENABLE_NEWS", True),
             reddit_client_id=os.getenv("REDDIT_CLIENT_ID", "").strip(),
             reddit_client_secret=os.getenv("REDDIT_CLIENT_SECRET", "").strip(),
             reddit_subreddit=os.getenv("REDDIT_SUBREDDIT", "MMA").strip().removeprefix("r/") or "MMA",
             reddit_flairs=tuple(
                 flair.strip() for flair in os.getenv("REDDIT_FLAIRS", "news").split(",") if flair.strip()
             ) or ("news",),
-            reddit_user_agent=os.getenv("REDDIT_USER_AGENT", "").strip() or "linux:ufc-discord-bot:1.0",
+            reddit_user_agent=os.getenv("REDDIT_USER_AGENT", "").strip() or REDDIT_USER_AGENT,
         )
 
 

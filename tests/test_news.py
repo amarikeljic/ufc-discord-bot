@@ -128,3 +128,47 @@ def test_a_text_post_links_only_its_thread():
                       domain="self.MMA", created=NOW, is_self=True)
     embed = news_embed(text, "MMA")
     assert embed.url == text.thread and embed.description == f"[r/MMA thread]({text.thread})"
+
+
+class FakeResponse:
+    status = 200
+
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+
+    async def json(self, **kwargs):
+        return self.payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class FakeSession:
+    def __init__(self, payload: dict) -> None:
+        self.payload, self.asked = payload, []
+
+    def get(self, url, **kwargs):
+        self.asked.append((url, kwargs))
+        return FakeResponse(self.payload)
+
+
+async def test_without_an_app_the_public_feed_is_read_with_no_sign_in():
+    from ufcbot.sources.reddit import RedditClient
+
+    listing = {"data": {"children": [
+        {"data": {"id": "b", "title": "Second", "created_utc": NOW.timestamp(), "permalink": "/r/MMA/comments/b/"}},
+        {"data": {"id": "a", "title": "First", "created_utc": NOW.timestamp() - 60, "permalink": "/r/MMA/comments/a/"}},
+    ]}}
+    client = RedditClient(user_agent="test")
+    session = FakeSession(listing)
+    client._session_now = lambda: session
+
+    posts = await client.newest("MMA")
+
+    assert not client.signed_in
+    ((url, kwargs),) = session.asked
+    assert url == "https://www.reddit.com/r/MMA/new.json" and "Authorization" not in kwargs["headers"]
+    assert [p.id for p in posts] == ["a", "b"], "oldest first"
