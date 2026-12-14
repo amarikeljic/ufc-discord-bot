@@ -126,37 +126,28 @@ def rankings_embed(
             _fitted(all_time, with_division=pound_for_pound, career=True),
         )
     if note:
-        # Chunked rather than added whole: the explanation covers two boards now
-        # and is past the 1024 characters Discord allows in one field, which it
-        # rejects outright rather than truncating.
+        # Chunked rather than added whole, in case it grows past the 1024
+        # characters Discord allows in one field, which it rejects outright
+        # rather than truncating.
         add_chunked_fields(
             embed,
             "About these ratings",
             _paragraphs(
-                "The bot's own rating, not the UFC's ranking. Everyone starts level and a "
-                "win moves it by how good the fighter beaten was, so beating a contender is "
-                "worth more than beating a debutant. Nobody votes, and a belt counts for "
-                "nothing by itself, which is why a champion can sit below a contender here.\n\n"
+                "The bot's own rating, not the UFC's ranking. A win moves it by how good "
+                "the fighter beaten was, and a belt adds nothing by itself, so a champion "
+                "can sit below a contender.\n\n"
                 "🏆 current champion · 🎖️ former champion\n\n"
-                "Ranked here: three or more UFC fights, and a fight in the last eighteen "
-                "months. After a year out a rating fades — halving what a fighter holds over "
-                "the starting rating for every further year — so a number nobody is "
-                "defending stops outranking the fighters competing for it.\n\n"
-                "**🐐 All Time Ratings** asks a different question and answers it in a "
-                "different unit: a career score, not a rating, so there is nothing to be "
-                "read in the gap between a fighter's two numbers. Higher is better and "
-                "nothing caps it. Nothing fades and nobody is dropped for having retired, "
-                "and instead of the rating a fighter carries now it uses how good he was "
-                "across the whole record, plus credit for every title he won and "
-                "defended.\n\n"
-                "Not the rating with the fade taken off: a rating adds up results, so it "
-                "pays for a long career over a good one, and it cannot say *beat him three "
-                "times*. A career judged by the number it ended on is judged by its "
-                "decline. Twelve or more UFC fights to qualify, and a fighter is listed in the "
-                "division they fought in most rather than the one they finished in, or "
-                "St-Pierre is a middleweight.\n\n"
-                "Defences are this board's belt, so a two-division champion's are split "
-                "between his divisions."
+                "**Current:** two or more UFC fights, and a fight in the division in the "
+                "last eighteen months. A win by KO or submission counts 1.3 times a "
+                "decision. A fighter who changes division is on both boards and "
+                "carries part of their rating into the new one. A rating fades after a "
+                "year out. Left off: anyone who lost three of their last four, or two of "
+                "four at 35 or older, unless every loss was for a belt. Champions always "
+                "stay.\n\n"
+                "**🐐 All Time:** a career score, not a rating, so the two numbers don't "
+                "compare. It's how good a fighter was across the whole record, plus every "
+                "title he won and defended, split by division. Nothing fades. Twelve or "
+                "more UFC fights, listed in the division they fought in most."
             ),
         )
     return stamp(embed)

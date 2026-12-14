@@ -308,12 +308,10 @@ class Ledger:
     Each division from its own fights alone, which is right for the all-time
     boards and wrong for a fighter who has just moved: see division_rating."""
     division_rating: dict[str, float] = field(default_factory=dict)
-    """What the current boards rank on: division_strength, with a newcomer to a
-    division carrying part of his rating from the ones he came from.
-
-    Only the divisions where it differs are kept, which is the divisions a
-    fighter has fewer than strength.ESTABLISHED fights in and a record elsewhere.
-    Read it through :meth:`rating_in`. See :func:`strength.carried_over`."""
+    """What the current boards rank on: the same fit as division_strength, with
+    a finish counting for more than a decision (strength.FINISH_WEIGHT) and a
+    newcomer to a division carrying part of his rating from the ones he came
+    from (strength.carried_over). Read it through :meth:`rating_in`."""
     born: date | None = None
     """Date of birth, from the tale of the tape, for the boards' past-prime rule."""
     last_four: tuple[tuple[str, bool], ...] = ()
@@ -938,6 +936,9 @@ def build_history(
     # And the same split by division, because a board ranks on what a man did
     # in the division it is about.
     decided_by_division: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    # What each of those counts for on the current boards: a finish more than a
+    # decision. See strength.FINISH_WEIGHT.
+    weights_by_division: dict[str, list[float]] = defaultdict(list)
     # Who holds each belt, for the defence counts. Only needed to settle a
     # field, so it does not live on the ledgers the bot then keeps in memory.
     champion: dict[str, str] = {}
@@ -1072,6 +1073,9 @@ def build_history(
             decided.append(pair)
             if division:
                 decided_by_division[division].append(pair)
+                weights_by_division[division].append(
+                    strength.FINISH_WEIGHT if fight.method_class in ("ko", "sub") else 1.0
+                )
 
         met = history.meetings.setdefault(pair_key(key_a, key_b), Meeting())
         met.fights += 1
@@ -1087,15 +1091,20 @@ def build_history(
         history.ledgers[key].home_division = counts.most_common(1)[0][0]
     for key, value in strength.fit(decided).items():
         history.ledgers[key].strength = value
-    fitted = {division: strength.fit(bouts) for division, bouts in decided_by_division.items()}
-    for division, ratings in fitted.items():
-        for key, value in ratings.items():
+    # Two fits per division. The all-time boards count every win the same; the
+    # current ones count a finish for more and carry a newcomer's rating in
+    # from the divisions he came from.
+    for division, bouts in decided_by_division.items():
+        for key, value in strength.fit(bouts).items():
             history.ledgers[key].division_strength[division] = value
-    for division, ratings in strength.carried_over(fitted, decided_by_division, division_fights).items():
+    current = {
+        division: strength.fit(bouts, weights=weights_by_division[division])
+        for division, bouts in decided_by_division.items()
+    }
+    carried = strength.carried_over(current, decided_by_division, division_fights, weights_by_division)
+    for division, ratings in carried.items():
         for key, value in ratings.items():
-            ledger = history.ledgers[key]
-            if value != ledger.division_strength.get(division):
-                ledger.division_rating[division] = value
+            history.ledgers[key].division_rating[division] = value
     for key, ledger in history.ledgers.items():
         info = dataset.fighters.get(key)
         ledger.born = info.dob if info is not None else None

@@ -21,7 +21,8 @@ handled here rather than in the rating itself:
 * A rating is everything a fighter ever earned in the division, so a former
   champion who now loses more than he wins keeps the number his title reign
   left him. Usman was tenth at welterweight at 39 on four losses in five. A
-  fighter past his prime is left off: see :func:`is_past_prime`.
+  fighter past his prime, or on a losing run at any age, is left off: see
+  :func:`is_off_form`.
 
 All of it is presentation. ``Ledger.elo`` is left exactly as the fights left it, so
 what the model trains and predicts on does not change.
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from .career import ELO_START, Ledger
-from .strength import CENTRE, ESTABLISHED
+from .strength import CENTRE
 
 # Divisions in the order they are usually listed, lightest first.
 DIVISION_ORDER = (
@@ -69,27 +70,20 @@ DECAY_HALF_LIFE = timedelta(days=365)
 # from injury is still on the board and short enough that a retirement is not.
 ACTIVE_WITHIN = timedelta(days=548)
 
-# UFC fights before a board will rank you.
+# UFC fights before a current board will rank you, counted across every
+# division, plus a fight in the division in the last eighteen months.
 #
-# Three while the boards ranked on the running rating, which needed fights to
-# say anything and so said little about anyone who had few. The divisional
-# strength fit has the opposite habit: it credits the opposition and does not
-# charge for length, so a 3-0 record against anybody decent reads as a top ten
-# one. At three it put Temirov and Estevam in the flyweight top ten on three
-# fights each, Michael Page seventh at middleweight on three, and Josh Hokit
-# fifth at heavyweight on four.
-#
-# Six is where that stops without the board ceasing to be about now: it drops
-# 148 fighters from having a rank at all, but only 20 of the 165 names actually
-# visible across the top fifteens, and what remains on a thin record has earned
-# the look -- Morales 7-0, Pereira a former champion on seven.
-#
-# Counted across every division, not only this one. A fighter who moves carries
-# part of his rating with him (see strength.carried_over), so his record
-# elsewhere is what the board is reading, and a former featherweight champion
-# is not a three-fight unknown at lightweight. That is also why one is not
-# needed here for a division's own newcomers: the same six fights, all here.
-MIN_FIGHTS = ESTABLISHED
+# It was three and then six, because the divisional fit credits the opposition
+# and does not charge for length, so an unbeaten short record against decent
+# names reads as a top-ten one. Six kept Vallejos (5-0, third at featherweight)
+# and Kayla Harrison (4-0, first at women's bantamweight) off the boards, with
+# about thirty-five others. None was then tried, and put Muhammad Saidov
+# fourteenth at light heavyweight on one fight. Two, by request, keeps a
+# single result off the board. The fit's shrinkage is what holds a short record
+# back past that, and a fighter new to a division still carries part of his
+# rating from the others (see strength.carried_over), which is why the count is
+# a whole UFC career rather than this division's.
+MIN_FIGHTS = 2
 # All-time asks what someone did over a career, so it asks for a career.
 #
 # This is where the longevity preference lives, now that the strength fit's
@@ -144,6 +138,12 @@ DEPTH = 15
 # file is never taken off by this.
 PAST_PRIME_AGE = 35
 PAST_PRIME_LOSSES = 2
+# At any age, three of the last four lost is off the board too, on the same
+# terms: not when every loss was for a belt, and never a reigning champion.
+# Asked for as the younger half of the same rule. In December 2026 it took ten
+# fighters aged 31 to 34, Sandhagen, Buckley, Spivac and Tuivasa among them, and
+# no champion.
+LOSING_RUN_LOSSES = 3
 
 
 @dataclass(slots=True)
@@ -260,6 +260,12 @@ def age_on(born: date, on: date) -> int:
     return on.year - born.year - ((on.month, on.day) < (born.month, born.day))
 
 
+def _losses_counted(ledger: Ledger) -> int:
+    """Losses in the last four, or none when every one of them was for a belt."""
+    losses = [belt for result, belt in ledger.last_four if result == "loss"]
+    return 0 if all(losses) else len(losses)
+
+
 def is_past_prime(ledger: Ledger, on: date) -> bool:
     """Too old, and losing too often outside title fights. See PAST_PRIME_AGE.
 
@@ -267,13 +273,22 @@ def is_past_prime(ledger: Ledger, on: date) -> bool:
     whatever this says."""
     if ledger.born is None or age_on(ledger.born, on) < PAST_PRIME_AGE:
         return False
-    losses = [belt for result, belt in ledger.last_four if result == "loss"]
-    return len(losses) >= PAST_PRIME_LOSSES and not all(losses)
+    return _losses_counted(ledger) >= PAST_PRIME_LOSSES
+
+
+def is_losing_run(ledger: Ledger) -> bool:
+    """Three of the last four lost, at any age. See LOSING_RUN_LOSSES."""
+    return _losses_counted(ledger) >= LOSING_RUN_LOSSES
+
+
+def is_off_form(ledger: Ledger, on: date) -> bool:
+    """Left off the current boards for recent results: past prime or a losing run."""
+    return is_past_prime(ledger, on) or is_losing_run(ledger)
 
 
 def _past_prime_off(ledger: Ledger, on: date, division: str | None) -> bool:
-    """Left off this board for being past it: past prime, and not its champion."""
-    return is_past_prime(ledger, on) and not holds_belt(ledger, on, division)
+    """Left off this board for recent results, and not its champion."""
+    return is_off_form(ledger, on) and not holds_belt(ledger, on, division)
 
 
 def is_eligible(ledger: Ledger, on: date) -> bool:
@@ -282,12 +297,11 @@ def is_eligible(ledger: Ledger, on: date) -> bool:
 
 
 def _eligible(ledger: Ledger, on: date, division: str | None = None) -> bool:
-    """Ranked on this board: enough UFC fights, and seen in the division lately.
+    """Ranked on this board: MIN_FIGHTS in the UFC, and seen in the division lately.
 
     A fighter stands on every division he has fought in within ACTIVE_WITHIN,
     each on its own rating and its own clock: Lopes is a featherweight and,
-    since beating Oliveira, a lightweight too. The fights counted are his whole
-    UFC career, because a newcomer to a division is rated partly on it.
+    since beating Oliveira, a lightweight too.
 
     A reigning champion is kept whatever the count says.
     """

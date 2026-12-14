@@ -86,6 +86,22 @@ ESTABLISHED = 6
 CARRY_SHARE = 0.75
 CARRY_WEIGHT = 1.0
 
+# How much more a win by finish counts than a win on the cards, on the current
+# boards. KO and submission alike; the round does not matter.
+#
+# Taste rather than accuracy, and chosen as such. Cross-validated on 7,515
+# held-out fights, finishes weighted outright made the fit slightly worse at
+# predicting who wins (log loss 0.6679 at 1.3 against 0.6667 unweighted),
+# because counting some fights for more is claiming more evidence than there
+# is. Rescaled so the average fight in a division still counts once, it was a
+# wash -- 0.6666 -- and so that is the form used: a finisher gains a little and
+# a decision fighter gives a little back, and the board is no less right.
+# Weighting early finishes more did not help either and is not done.
+#
+# Current boards only. The all-time boards ask what a career did, and keep the
+# fit that counts every win the same.
+FINISH_WEIGHT = 1.3
+
 # The fit is iterative; these are where it stops.
 MAX_ROUNDS = 400
 SETTLED = 1e-7
@@ -96,6 +112,7 @@ def fit(
     *,
     shrinkage: float = SHRINKAGE,
     prior: dict[str, float] | None = None,
+    weights: list[float] | None = None,
 ) -> dict[str, float]:
     """One number per fighter, from ``(winner, loser)`` pairs.
 
@@ -107,6 +124,9 @@ def fit(
     ``prior`` names fighters to pull toward a rating of their own, on the
     board's scale and with CARRY_WEIGHT, instead of toward the middle with
     ``shrinkage``. See :func:`carried_over`.
+
+    ``weights`` counts each bout for more or less, in the order given, rescaled
+    so that they average one. See FINISH_WEIGHT.
     """
     if not bouts:
         return {}
@@ -118,6 +138,11 @@ def fit(
             if name not in index:
                 index[name] = len(index)
         pairs.append((index[winner], index[loser]))
+    if weights is None:
+        weight = [1.0] * len(pairs)
+    else:
+        mean = sum(weights) / len(weights)
+        weight = [w / mean for w in weights]
 
     scale = POINTS_PER_DECADE / math.log(10)
     centre = [0.0] * len(index)
@@ -130,16 +155,16 @@ def fit(
     strength = list(centre)
     # Each fighter's gradient is bounded by how many fights they had, so a step
     # that is safe for the busiest is safe for everybody.
-    busiest = max(_appearances(pairs, len(index)))
+    busiest = max(_appearances(pairs, len(index), weight))
     step = 1.0 / (busiest / 4.0 + 2.0 * max(pull))
 
     for _ in range(MAX_ROUNDS):
         gradient = [2.0 * p * (s - c) for s, c, p in zip(strength, centre, pull)]
-        for won, lost in pairs:
+        for (won, lost), w in zip(pairs, weight):
             # Chance the fit currently gives to the result that happened.
             expected = 1.0 / (1.0 + math.exp(-(strength[won] - strength[lost])))
-            gradient[won] -= 1.0 - expected
-            gradient[lost] += 1.0 - expected
+            gradient[won] -= w * (1.0 - expected)
+            gradient[lost] += w * (1.0 - expected)
         biggest = 0.0
         for i, g in enumerate(gradient):
             strength[i] -= step * g
@@ -156,12 +181,14 @@ def carried_over(
     fitted: dict[str, dict[str, float]],
     bouts: dict[str, list[tuple[str, str]]],
     fights: dict[str, Counter[str]],
+    weights: dict[str, list[float]] | None = None,
 ) -> dict[str, dict[str, float]]:
     """Each division refitted with its newcomers carrying their rating from elsewhere.
 
     ``fitted`` is each division fitted on its own fights alone, ``bouts`` the
-    decided fights it was fitted from, and ``fights`` how many fights each
-    fighter had in each division. A fighter with ESTABLISHED fights in the
+    decided fights it was fitted from, ``weights`` what each of those counts
+    for (``fitted`` must have used the same), and ``fights`` how many fights
+    each fighter had in each division. A fighter with ESTABLISHED fights in the
     division, or none anywhere else, is fitted exactly as before; a division
     with nobody new is handed back unchanged rather than fitted again.
 
@@ -186,13 +213,14 @@ def carried_over(
                 continue
             average = sum(rating * count for rating, count in elsewhere) / total
             prior[name] = CENTRE + CARRY_SHARE * (average - CENTRE)
-        result[division] = fit(decided, prior=prior) if prior else fitted[division]
+        counted = (weights or {}).get(division)
+        result[division] = fit(decided, prior=prior, weights=counted) if prior else fitted[division]
     return result
 
 
-def _appearances(pairs: list[tuple[int, int]], count: int) -> list[int]:
-    seen = [0] * count
-    for a, b in pairs:
-        seen[a] += 1
-        seen[b] += 1
-    return seen or [1]
+def _appearances(pairs: list[tuple[int, int]], count: int, weight: list[float]) -> list[float]:
+    seen = [0.0] * count
+    for (a, b), w in zip(pairs, weight):
+        seen[a] += w
+        seen[b] += w
+    return seen or [1.0]

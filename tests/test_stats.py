@@ -212,13 +212,15 @@ def test_rankings_are_ordered_by_rating():
     assert [e.name for e in rank_division(ledgers, "Lightweight", on=TODAY)] == ["A", "C", "B"]
 
 
-def test_the_inactive_and_the_barely_tested_are_not_ranked():
+def test_the_inactive_are_not_ranked_and_newcomers_are():
+    """Two fights are enough: a newcomer is ranked on what the fit makes of a
+    short record, and being away eighteen months is what takes a fighter off."""
     ledgers = {
         "a": rated("Active", 1700),
         "b": rated("Retired", 1900, ago=1200),
         "c": rated("Newcomer", 1800, fights=2),
     }
-    assert [e.name for e in rank_division(ledgers, "Lightweight", on=TODAY)] == ["Active"]
+    assert [e.name for e in rank_division(ledgers, "Lightweight", on=TODAY)] == ["Newcomer", "Active"]
 
 
 def test_the_womens_divisions_can_be_left_out():
@@ -507,13 +509,19 @@ def test_someone_ranked_deeper_than_a_board_prints_still_gets_a_number():
 def test_an_unranked_fighter_has_no_place():
     ledgers = {
         "retired": rated("Retired", 1400, ago=1200),
-        "rookie": rated("Rookie", 1300, fights=1),
         "nodivision": rated("Catchweight Only", 1350, division=None),
     }
     for key in ledgers:
         assert standing(ledgers, key, on=TODAY) is None, key
     assert pound_for_pound_rank(ledgers, "retired", on=TODAY) is None
-    assert pound_for_pound_rank(ledgers, "rookie", on=TODAY) is None
+
+
+def test_a_one_fight_rookie_has_no_place_and_a_two_fight_one_does():
+    rookie = {"rookie": rated("Rookie", 1300, fights=1)}
+    assert standing(rookie, "rookie", on=TODAY) is None
+    assert pound_for_pound_rank(rookie, "rookie", on=TODAY) is None
+    second = {"second": rated("Second Fight", 1300, fights=2)}
+    assert standing(second, "second", on=TODAY).rank == 1
 
 
 def test_a_fighter_nobody_has_heard_of_has_no_place():
@@ -940,10 +948,9 @@ def test_an_all_time_board_lists_a_fighter_where_they_fought_most():
 
 
 def test_the_all_time_board_asks_for_more_of_a_career_than_the_current_one():
-    from ufcbot.stats.rankings import ALL_TIME_MIN_FIGHTS, MIN_FIGHTS, all_time
+    from ufcbot.stats.rankings import all_time
 
-    assert ALL_TIME_MIN_FIGHTS > MIN_FIGHTS
-    brief = rated("Debutant", 1300, fights=MIN_FIGHTS, division="Lightweight", ago=30)
+    brief = rated("Debutant", 1300, fights=2, division="Lightweight", ago=30)
 
     assert rank_division({"d": brief}, "Lightweight", on=TODAY), "enough for the current board"
     assert all_time({"d": brief}, "Lightweight") == [], "not enough for an all-time one"

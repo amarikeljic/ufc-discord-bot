@@ -545,7 +545,7 @@ problem has gone.
 
 Each division gets one message, holding **Current Ratings** and, beneath it, **🐐 All Time
 Ratings**. The current half ranks whoever has fought in the division in the last eighteen
-months and has at least six UFC fights, and is not past their prime (below). `/ufc channels set womens_divisions:False` leaves the
+months and has at least two UFC fights, and is not past their prime (below). `/ufc channels set womens_divisions:False` leaves the
 women's divisions out entirely, boards and pound-for-pound alike. The women's divisions
 are kept separate from the men's.
 
@@ -565,6 +565,14 @@ and Pereira is fifth at heavyweight on two fights. At the full share Topuria wen
 to first, over the champion who had just beaten him. Nobody with six fights in a division
 moves. The all-time boards keep the fit without the carry-over, because they ask what a
 fighter did in that division alone.
+
+**A finish counts 1.3 times a decision** on the current boards, KO and submission alike,
+with the weights scaled so the average fight in a division still counts once: a finisher
+gains a little and a decision fighter gives a little back. It is a matter of taste rather
+than accuracy. On 7,515 held-out fights, weighting finishes outright made the ratings
+slightly worse at predicting who wins, and the rescaled version came out even with
+counting every win the same. Weighting early finishes more did not help either, so the
+round does not matter. The all-time boards count every win the same.
 
 A BMF title fight has no weight class in its name, so it used to count in no division at
 all: Oliveira's loss to Lopes left his lightweight record standing at the fight before.
@@ -589,12 +597,12 @@ instead of all of them. It credits the opposition and shrinks what it cannot see
 exactly the property Elo lacks. Makhachev comes out **eighth**. McGregor is 162nd of the 568
 men who have fought at welterweight.
 
-The minimum is six UFC fights rather than three because the fit has the opposite bias to the
-rating it replaced: it does not charge for length, so three good wins read as a top-ten
-career. At three it put two flyweights in the top ten on three fights each and Josh Hokit
-fifth at heavyweight on four. Six drops 148 fighters from having a rank at all, but only 20
-of the 165 names actually visible across the top fifteens. It counts a whole UFC career
-rather than the division's fights alone, because a newcomer is rated partly on the rest of it.
+The minimum is two UFC fights, counted across every division. It was three and then six,
+because the fit does not charge for length, so a short unbeaten record against decent names
+reads as a top-ten one. Six kept about thirty-five fighters off the boards, Vallejos (5-0,
+third at featherweight) and Kayla Harrison (4-0, first at women's bantamweight) among them.
+With no minimum at all Muhammad Saidov went fourteenth at light heavyweight on one fight;
+two keeps a single result off.
 
 **A fighter past their prime is left off the current boards**, pound for pound included:
 35 or older, with two of their last four fights lost. Losses fought for a belt, undisputed
@@ -602,6 +610,11 @@ or interim, don't count against them when every loss in the run was one, because
 still fighting for titles is not past it. One non-title loss is enough to count the run, and
 the BMF belt is not a title. A reigning champion is always kept, and a fighter with no date
 of birth on file is never taken off by this.
+
+**At any age, three losses in the last four is off as well**, on the same terms: not when
+every loss was for a belt, and never a reigning champion. In December 2026 that took ten
+more fighters, all 31 to 34, among them Sandhagen, Buckley, Spivac and Tuivasa. Heavyweight
+had nobody eligible to replace three of them, so that board printed twelve.
 
 It is both things together because each alone takes the wrong people. Age alone takes
 Volkanovski, Gaethje and Gane, who are still winning; a bad run alone takes Taira at 27 and
@@ -928,7 +941,7 @@ four are fighters ageing out at eighteen months.
 
 When a board moves, the move is posted to the live channel with its reason: a fighter's own
 win or loss, a long layoff pulling their rating down, eighteen months without a fight, being
-past their prime, or somebody else's result pushing them along. Only
+past their prime or on a losing run, or somebody else's result pushing them along. Only
 the divisional boards are watched -- a server that leaves the women's divisions out has a
 different pound-for-pound list from one that does not, so there is no single set of changes
 to announce for that one.

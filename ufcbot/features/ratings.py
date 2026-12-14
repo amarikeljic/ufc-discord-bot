@@ -28,6 +28,7 @@ from ..stats.rankings import (
     divisions_with_fighters,
     is_eligible,
     is_fading,
+    is_losing_run,
     is_past_prime,
     is_womens,
 )
@@ -56,6 +57,7 @@ INACTIVE = "not having fought in eighteen months"
 LAYOFF = "a long layoff"
 PUSHED = "results around them"
 PAST_PRIME = "two losses in their last four, at 35 or older"
+LOSING_RUN = "three losses in their last four"
 
 
 @dataclass(slots=True)
@@ -75,6 +77,8 @@ def _reason(current, previous: RankedState | None, ledger: Ledger | None, on: da
         return AFTER_RESULT.get(current.last_result, "a fight")
     if current is None:
         # Gone from the board: past his prime, aged out, or pushed below the cut.
+        if ledger is not None and is_losing_run(ledger):
+            return LOSING_RUN
         if ledger is not None and is_past_prime(ledger, on):
             return PAST_PRIME
         if ledger is None or not is_eligible(ledger, on):

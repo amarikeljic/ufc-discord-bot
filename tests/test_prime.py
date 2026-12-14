@@ -8,12 +8,12 @@ from datetime import date, timedelta
 import pytest
 
 import tests.test_no_hindsight as league
-from ufcbot.features.ratings import LEFT, PAST_PRIME, diff
+from ufcbot.features.ratings import LEFT, LOSING_RUN, PAST_PRIME, diff
 from ufcbot.records import RankedState
 from ufcbot.stats import dataset as ds
 from ufcbot.stats import strength
 from ufcbot.stats.career import Ledger, bmf_division, build_history, is_belt_fight
-from ufcbot.stats.rankings import age_on, is_past_prime, rank_division
+from ufcbot.stats.rankings import age_on, is_losing_run, is_off_form, is_past_prime, rank_division
 
 TODAY = date(2026, 12, 14)
 RECENT = TODAY - timedelta(days=30)
@@ -68,7 +68,26 @@ def test_one_non_title_loss_is_enough_to_count_the_run():
 
 
 def test_a_young_fighter_in_a_rough_patch_is_not_past_it():
-    assert not is_past_prime(fighter("T", 1280, age=27, last_four=(LOSS, WIN, WIN, LOSS)), TODAY)
+    young = fighter("T", 1280, age=27, last_four=(LOSS, WIN, WIN, LOSS))
+    assert not is_past_prime(young, TODAY)
+    assert not is_off_form(young, TODAY), "two of four is a rough patch under 35"
+
+
+def test_three_losses_in_four_is_off_at_any_age():
+    """Buckley at 32: one win, then three losses."""
+    run = fighter("B", 1300, age=32, last_four=(WIN, LOSS, LOSS, LOSS))
+    assert is_losing_run(run) and is_off_form(run, TODAY)
+    assert not is_past_prime(run, TODAY), "the age rule is a separate one"
+
+
+def test_three_title_losses_in_four_still_do_not_count():
+    challenger = fighter("C", 1300, age=30, last_four=(TITLE_LOSS, TITLE_LOSS, WIN, TITLE_LOSS))
+    assert not is_off_form(challenger, TODAY)
+
+
+def test_one_title_loss_among_three_still_counts_the_run():
+    """Sandhagen: a title loss, but two others outside one."""
+    assert is_losing_run(fighter("S", 1300, age=34, last_four=(LOSS, WIN, TITLE_LOSS, LOSS)))
 
 
 def test_an_older_fighter_who_keeps_winning_is_not_past_it():
@@ -100,13 +119,30 @@ def test_the_boards_leave_a_fighter_past_it_off_but_keep_a_champion():
     assert "Past It" not in [entry.name for entry in p4p]
 
 
-def test_the_watcher_says_why_a_fighter_left():
-    past = fighter("Past It", 1400, age=37, last_four=(LOSS, WIN, WIN, LOSS))
+@pytest.mark.parametrize(
+    ("age", "last_four", "reason"),
+    [
+        (37, (LOSS, WIN, WIN, LOSS), PAST_PRIME),
+        (32, (WIN, LOSS, LOSS, LOSS), LOSING_RUN),
+        (38, (LOSS, LOSS, WIN, LOSS), LOSING_RUN),
+    ],
+)
+def test_the_watcher_says_why_a_fighter_left(age, last_four, reason):
+    gone = fighter("Gone", 1400, age=age, last_four=last_four)
     previous = {"p": RankedState("p", 1, 1400, RECENT, 1400)}
 
-    change = next(c for c in diff(previous, [], {"p": past}, on=TODAY) if c.kind == LEFT)
+    change = next(c for c in diff(previous, [], {"p": gone}, on=TODAY) if c.kind == LEFT)
 
-    assert change.reason == PAST_PRIME
+    assert change.reason == reason
+
+
+def test_the_boards_leave_a_young_fighter_on_a_losing_run_off():
+    run = fighter("Losing Run", 1400, age=31, last_four=(LOSS, LOSS, WIN, LOSS))
+    young = fighter("Young", 1300)
+
+    board = rank_division({"r": run, "y": young}, "Lightweight", on=TODAY)
+
+    assert [entry.name for entry in board] == ["Young"]
 
 
 # -- moving divisions -------------------------------------------------------------
@@ -176,6 +212,43 @@ def test_the_build_counts_a_bmf_fight_and_carries_the_mover(tmp_path, monkeypatc
     assert history.champions.get("Lightweight") is None, "the BMF belt is not the division's"
     assert mover.born == date(1990, 1, 5)
     assert mover.last_four[-1] == ("win", False)
+
+
+def test_a_finish_counts_for_more_than_a_decision():
+    """Two fighters beat the same opponent; one finished him, one went the distance."""
+    bouts = [("finisher", "opponent"), ("decider", "opponent"), ("opponent", "other")]
+    plain = strength.fit(bouts)
+    weighted = strength.fit(bouts, weights=[strength.FINISH_WEIGHT, 1.0, 1.0])
+
+    assert plain["finisher"] == pytest.approx(plain["decider"])
+    assert weighted["finisher"] > weighted["decider"]
+
+
+def test_weights_are_rescaled_so_the_average_fight_counts_once():
+    bouts = [("a", "b"), ("b", "c"), ("c", "a"), ("a", "c")]
+    assert strength.fit(bouts, weights=[2.0] * 4) == pytest.approx(strength.fit(bouts))
+
+
+def test_the_all_time_fit_counts_every_win_the_same(tmp_path, monkeypatch):
+    """The finish weighting is the current boards' alone."""
+    cards = [
+        ("UFC 1", "January 01, 2025", [
+            ("Alpha One", "Charlie Three", "W/L", "Lightweight Bout", "KO/TKO", 1, "1:00", 3, (0, 0, 0)),
+            ("Bravo Two", "Delta Four", "W/L", "Lightweight Bout", "Decision - Unanimous", 3, "5:00", 3, (0, 0, 0)),
+        ]),
+        ("UFC 2", "February 01, 2025", [
+            ("Charlie Three", "Delta Four", "W/L", "Lightweight Bout", "Decision - Unanimous", 3, "5:00", 3, (0, 0, 0)),
+            ("Delta Four", "Charlie Three", "W/L", "Lightweight Bout", "Decision - Unanimous", 3, "5:00", 3, (0, 0, 0)),
+        ]),
+    ]
+    monkeypatch.setattr(league, "CARDS", cards)
+    league.write_league(tmp_path)
+
+    ledgers = build_history(ds.load(tmp_path), keep_snapshots=False).ledgers
+    finisher, decider = ledgers["alpha one"], ledgers["bravo two"]
+
+    assert finisher.strength_in("Lightweight") == pytest.approx(decider.strength_in("Lightweight"))
+    assert finisher.rating_in("Lightweight") > decider.rating_in("Lightweight")
 
 
 @pytest.mark.parametrize("results", [(), (WIN,), (WIN, LOSS, WIN, WIN, LOSS)])
