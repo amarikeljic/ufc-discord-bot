@@ -544,17 +544,32 @@ problem has gone.
 ## Ratings boards
 
 Each division gets one message, holding **Current Ratings** and, beneath it, **🐐 All Time
-Ratings**. The current half ranks whoever has fought in the last eighteen months and has at
-least six fights in the division it is about. `/ufc channels set womens_divisions:False` leaves the
+Ratings**. The current half ranks whoever has fought in the division in the last eighteen
+months and has at least six UFC fights, and is not past their prime (below). `/ufc channels set womens_divisions:False` leaves the
 women's divisions out entirely, boards and pound-for-pound alike. The women's divisions
 are kept separate from the men's.
 
 **A board ranks on a strength fit built from that division's own fights**, and a fighter
-stands on one board at a time: where they last made weight, once they have fought there enough to be of
-it, and otherwise where they came from. Moving up takes you off the board you left rather
-than leaving you on both. A single fight at a new weight does not move you — Holloway took
-one welterweight fight and is still ranked a featherweight — and holding the belt settles it
-immediately, because you do not get to be champion of a division you are not in.
+stands on every board they have fought on in the last eighteen months, each with its own
+rating and its own eighteen-month clock. Lopes is a featherweight and, since beating
+Oliveira at lightweight, a lightweight too.
+
+**A fighter new to a division carries part of their rating with them.** Until they have six
+fights there, the fit pulls them toward what they did elsewhere rather than toward the
+middle: three quarters of their rating's distance from the middle, averaged over the
+divisions they came from by how many fights they had in each, and counting for about as
+much as one fight. So the fights at the new weight take over quickly. Without it Topuria
+was a three-fight unknown at lightweight after a featherweight title reign, and Lopes was
+not rated there at all after knocking out Oliveira. With it they are third and seventh,
+and Pereira is fifth at heavyweight on two fights. At the full share Topuria went straight
+to first, over the champion who had just beaten him. Nobody with six fights in a division
+moves. The all-time boards keep the fit without the carry-over, because they ask what a
+fighter did in that division alone.
+
+A BMF title fight has no weight class in its name, so it used to count in no division at
+all: Oliveira's loss to Lopes left his lightweight record standing at the fight before.
+It now counts at the heavier of the two fighters' divisions, the smaller man being the one
+who moves up for it. It is not a title in any other sense: it gives nobody a division's belt.
 
 One running rating across a whole career put a man on the board of whichever division he
 fought in last, carrying everything he earned anywhere else. Conor McGregor made the
@@ -574,11 +589,26 @@ instead of all of them. It credits the opposition and shrinks what it cannot see
 exactly the property Elo lacks. Makhachev comes out **eighth**. McGregor is 162nd of the 568
 men who have fought at welterweight.
 
-The minimum is six fights rather than three because the fit has the opposite bias to the
+The minimum is six UFC fights rather than three because the fit has the opposite bias to the
 rating it replaced: it does not charge for length, so three good wins read as a top-ten
 career. At three it put two flyweights in the top ten on three fights each and Josh Hokit
 fifth at heavyweight on four. Six drops 148 fighters from having a rank at all, but only 20
-of the 165 names actually visible across the top fifteens.
+of the 165 names actually visible across the top fifteens. It counts a whole UFC career
+rather than the division's fights alone, because a newcomer is rated partly on the rest of it.
+
+**A fighter past their prime is left off the current boards**, pound for pound included:
+35 or older, with two of their last four fights lost. Losses fought for a belt, undisputed
+or interim, don't count against them when every loss in the run was one, because a fighter
+still fighting for titles is not past it. One non-title loss is enough to count the run, and
+the BMF belt is not a title. A reigning champion is always kept, and a fighter with no date
+of birth on file is never taken off by this.
+
+It is both things together because each alone takes the wrong people. Age alone takes
+Volkanovski, Gaethje and Gane, who are still winning; a bad run alone takes Taira at 27 and
+Umar Nurmagomedov at 31. Together, in December 2026, it took Oliveira, Holloway, Usman and
+Sterling, along with Adesanya (five straight losses, third at middleweight) and about twenty
+veterans in the bottom half of the top fifteens, and kept Pereira, Pantoja and Merab, whose
+losses were all for belts.
 
 It is not the UFC's ranking and will not agree with it. Nobody votes, holding a belt adds
 nothing to the number itself — it only guarantees a champion a place on their own division's
@@ -897,8 +927,8 @@ Simulated over 180 days with no fights at all, the announcements go from 130 to 
 four are fighters ageing out at eighteen months.
 
 When a board moves, the move is posted to the live channel with its reason: a fighter's own
-win or loss, a long layoff pulling their rating down, eighteen months without a fight, or
-somebody else's result pushing them along. Only
+win or loss, a long layoff pulling their rating down, eighteen months without a fight, being
+past their prime, or somebody else's result pushing them along. Only
 the divisional boards are watched -- a server that leaves the women's divisions out has a
 different pound-for-pound list from one that does not, so there is no single set of changes
 to announce for that one.

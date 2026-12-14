@@ -9,8 +9,8 @@ It is not the UFC's ranking and will not agree with it. Nobody votes, a title
 counts for nothing by itself, and a fighter who arrives from another promotion
 starts level with everyone else however good they already are.
 
-Two things stop a raw rating from reading as a ranking, and both are handled
-here rather than in the rating itself:
+Three things stop a raw rating from reading as a ranking, and all of them are
+handled here rather than in the rating itself:
 
 * A rating is what a fighter has earned, and a fighter who is not fighting is
   not earning. Left alone, someone who retires keeps the number they walked
@@ -18,8 +18,12 @@ here rather than in the rating itself:
   once a fighter has been out longer than any ordinary gap between bouts.
 * Ratings that land on the same number are separated by who got there first,
   so the board is an order all the way down rather than a set of ties.
+* A rating is everything a fighter ever earned in the division, so a former
+  champion who now loses more than he wins keeps the number his title reign
+  left him. Usman was tenth at welterweight at 39 on four losses in five. A
+  fighter past his prime is left off: see :func:`is_past_prime`.
 
-Both are presentation. ``Ledger.elo`` is left exactly as the fights left it, so
+All of it is presentation. ``Ledger.elo`` is left exactly as the fights left it, so
 what the model trains and predicts on does not change.
 """
 
@@ -29,7 +33,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from .career import ELO_START, Ledger
-from .strength import CENTRE
+from .strength import CENTRE, ESTABLISHED
 
 # Divisions in the order they are usually listed, lightest first.
 DIVISION_ORDER = (
@@ -65,7 +69,7 @@ DECAY_HALF_LIFE = timedelta(days=365)
 # from injury is still on the board and short enough that a retirement is not.
 ACTIVE_WITHIN = timedelta(days=548)
 
-# Fights in a division before a board will rank you in it.
+# UFC fights before a board will rank you.
 #
 # Three while the boards ranked on the running rating, which needed fights to
 # say anything and so said little about anyone who had few. The divisional
@@ -79,7 +83,13 @@ ACTIVE_WITHIN = timedelta(days=548)
 # 148 fighters from having a rank at all, but only 20 of the 165 names actually
 # visible across the top fifteens, and what remains on a thin record has earned
 # the look -- Morales 7-0, Pereira a former champion on seven.
-MIN_FIGHTS = 6
+#
+# Counted across every division, not only this one. A fighter who moves carries
+# part of his rating with him (see strength.carried_over), so his record
+# elsewhere is what the board is reading, and a former featherweight champion
+# is not a three-fight unknown at lightweight. That is also why one is not
+# needed here for a division's own newcomers: the same six fights, all here.
+MIN_FIGHTS = ESTABLISHED
 # All-time asks what someone did over a career, so it asks for a career.
 #
 # This is where the longevity preference lives, now that the strength fit's
@@ -113,6 +123,27 @@ TITLE_DEFENCE_POINTS = 15
 TITLE_WIN_POINTS = 5
 # How many to list per division.
 DEPTH = 15
+
+# Past his prime: this old, with this many of his last four fights lost.
+#
+# Asked for by name: Oliveira, Holloway, Usman and Sterling were all on the
+# boards in December 2026, each on a record built years earlier. Age alone
+# would take Volkanovski, Gaethje and Gane, who are all still winning; a bad
+# run alone takes Taira at 27 and Umar Nurmagomedov at 31, who are young
+# fighters in a rough patch rather than old ones on the way out. It is the two
+# together.
+#
+# Losses fought for a belt do not count against him, undisputed or interim,
+# when every loss in the run was one: Pereira, Pantoja and Merab each lost two
+# of four, every one of them for a title. A fighter still fighting for belts is
+# not past it. One non-title loss is enough to count the run -- the BMF belt is
+# not a title -- which is the line between Pereira and Holloway, who have the
+# same four results.
+#
+# A reigning champion is always kept, and a fighter with no date of birth on
+# file is never taken off by this.
+PAST_PRIME_AGE = 35
+PAST_PRIME_LOSSES = 2
 
 
 @dataclass(slots=True)
@@ -170,7 +201,7 @@ def rating_on(ledger: Ledger, on: date, division: str | None = None) -> int:
     Pound for pound still reads the running rating, which is what a career-long
     number is good at.
     """
-    rating = ledger.strength_in(division) if division is not None else ledger.elo
+    rating = ledger.rating_in(division) if division is not None else ledger.elo
     last = ledger.last_fight_in(division)
     if last is None:
         return round(rating)
@@ -224,52 +255,52 @@ def is_fading(ledger: Ledger, on: date, division: str | None = None) -> bool:
     return last is not None and (on - last) > DECAY_GRACE
 
 
+def age_on(born: date, on: date) -> int:
+    """Whole years old on a date."""
+    return on.year - born.year - ((on.month, on.day) < (born.month, born.day))
+
+
+def is_past_prime(ledger: Ledger, on: date) -> bool:
+    """Too old, and losing too often outside title fights. See PAST_PRIME_AGE.
+
+    Says nothing about belts held: the boards keep a reigning champion
+    whatever this says."""
+    if ledger.born is None or age_on(ledger.born, on) < PAST_PRIME_AGE:
+        return False
+    losses = [belt for result, belt in ledger.last_four if result == "loss"]
+    return len(losses) >= PAST_PRIME_LOSSES and not all(losses)
+
+
+def _past_prime_off(ledger: Ledger, on: date, division: str | None) -> bool:
+    """Left off this board for being past it: past prime, and not its champion."""
+    return is_past_prime(ledger, on) and not holds_belt(ledger, on, division)
+
+
 def is_eligible(ledger: Ledger, on: date) -> bool:
     """Ranked at all: enough UFC fights, and seen recently enough to still be active."""
     return _eligible(ledger, on)
 
 
-def board_division(ledger: Ledger, on: date) -> str | None:
-    """The one division a fighter is ranked in.
-
-    Where they last made weight, once they have fought there enough to be of
-    it, and otherwise where they came from. A fighter belongs on one board at a
-    time: moving up takes you off the board you left rather than leaving you on
-    both, and a single fight at a new weight does not make you of that division
-    yet -- Holloway took one welterweight fight and is a featherweight.
-
-    Holding the belt settles it immediately, whatever the count says. You do
-    not get to be champion of a division you are not in.
-    """
-    current = ledger.division
-    if current and (
-        ledger.fights_in(current) >= MIN_FIGHTS or holds_belt(ledger, on, current)
-    ):
-        return current
-    return ledger.home_division or current
-
-
 def _eligible(ledger: Ledger, on: date, division: str | None = None) -> bool:
-    """Ranked on this board: it is their division, and they have been seen lately.
+    """Ranked on this board: enough UFC fights, and seen in the division lately.
 
-    A reigning champion is kept whatever the count says. Makhachev holds the
-    welterweight belt on two fights in the division and would otherwise be
-    missing from his own board.
+    A fighter stands on every division he has fought in within ACTIVE_WITHIN,
+    each on its own rating and its own clock: Lopes is a featherweight and,
+    since beating Oliveira, a lightweight too. The fights counted are his whole
+    UFC career, because a newcomer to a division is rated partly on it.
+
+    A reigning champion is kept whatever the count says.
     """
-    if division is not None and board_division(ledger, on) != division:
-        return False
     last = ledger.last_fight_in(division)
-    if last is None:
+    if last is None or on - last > ACTIVE_WITHIN:
         return False
     # The champion exemption is for a division's own champion, so it is only
     # asked about a division: asking it of the pound-for-pound list would send
     # holds_belt back here for the same fighter, and round again. The order of
     # the test is what stops that.
-    if ledger.fights_in(division) < MIN_FIGHTS and (
-        division is None or not holds_belt(ledger, on, division)
-    ):
-        return False
-    return on - last <= ACTIVE_WITHIN
+    return ledger.fights >= MIN_FIGHTS or (
+        division is not None and holds_belt(ledger, on, division)
+    )
 
 
 def _ordered(
@@ -291,6 +322,7 @@ def _ordered(
         for key, ledger in ledgers.items()
         if _eligible(ledger, on, division)
         and (include_women or not is_womens(division or ledger.division))
+        and not _past_prime_off(ledger, on, division)
     ]
     # Equal ratings go to whoever showed it most recently. The first rule here
     # was the opposite -- longest holder first, on the grounds that nobody had

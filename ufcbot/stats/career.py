@@ -84,6 +84,10 @@ _DIVISIONS = (
 )
 
 
+# The men's divisions lightest first, as division_name spells them.
+_WEIGHT_ORDER = tuple(name.title() for name, _ in _DIVISIONS)
+
+
 def _division(weight_class: str | None) -> tuple[str, float] | None:
     """Match a division however the source words it. Longest name first, so
     "light heavyweight" is never read as "heavyweight"."""
@@ -299,7 +303,22 @@ class Ledger:
     learning rate is set. Makhachev beat the sixth and tenth best welterweights
     in his first two at the weight and came out thirtieth. The fit credits the
     opposition and shrinks what it cannot see, which is the same reason the
-    all-time boards have always used it."""
+    all-time boards have always used it.
+
+    Each division from its own fights alone, which is right for the all-time
+    boards and wrong for a fighter who has just moved: see division_rating."""
+    division_rating: dict[str, float] = field(default_factory=dict)
+    """What the current boards rank on: division_strength, with a newcomer to a
+    division carrying part of his rating from the ones he came from.
+
+    Only the divisions where it differs are kept, which is the divisions a
+    fighter has fewer than strength.ESTABLISHED fights in and a record elsewhere.
+    Read it through :meth:`rating_in`. See :func:`strength.carried_over`."""
+    born: date | None = None
+    """Date of birth, from the tale of the tape, for the boards' past-prime rule."""
+    last_four: tuple[tuple[str, bool], ...] = ()
+    """The last four results, oldest first, each with whether it was fought for
+    a real belt: undisputed or interim, not the BMF belt or a tournament final."""
     division_elo: dict[str, float] = field(default_factory=dict)
     """A rating per division, each built only from the fights held in it.
 
@@ -457,6 +476,17 @@ class Ledger:
             return self.strength
         return self.division_strength.get(division, ELO_START)
 
+    def rating_in(self, division: str | None) -> float:
+        """What a current board ranks them on in one division.
+
+        Their fitted strength there, or for a fighter new to the division the
+        refit that carries part of what they did elsewhere."""
+        if division is None:
+            return self.strength
+        if division in self.division_rating:
+            return self.division_rating[division]
+        return self.strength_in(division)
+
     def fights_in(self, division: str | None) -> int:
         """How many fights they have had in one division."""
         if division is None:
@@ -537,6 +567,7 @@ class Ledger:
         scheduled_rounds: int,
         total_seconds: float,
         weight_class: str | None = None,
+        division: str | None = None,
         own: dict | None = None,
         opp: dict | None,
         method_detail: str = "other",
@@ -548,6 +579,9 @@ class Ledger:
         opponent_model_finish_elo: float | None = None,
     ) -> None:
         """Fold one fight into the totals. ``result`` is win, loss, draw or nc.
+
+        ``division`` is where the fight counts, when the weight class does not
+        say: a BMF title bout. Otherwise it is read off ``weight_class``.
 
         ``opponent_elo`` is the opponent's rating as it stood *before* this fight,
         so both fighters must be handed each other's rating from before either is
@@ -575,7 +609,8 @@ class Ledger:
             self.first_fight = on
         self.last_fight = on
         self.last_result = result
-        division = division_name(weight_class)
+        self.last_four = (*self.last_four, (result, is_belt_fight(title_fight, weight_class)))[-4:]
+        division = division or division_name(weight_class)
         if division:
             self.division = division
             self.fights_by_division[division] = self.fights_by_division.get(division, 0) + 1
@@ -736,6 +771,36 @@ def _finish_step(rating: float, opponent: float, result: str, method_class: str,
 
 # An interim belt is not the belt and a tournament final is not a title.
 _NOT_THE_BELT = re.compile(r"interim|tournament", re.I)
+
+
+_NOT_A_BELT = re.compile(r"bmf|tournament", re.I)
+
+
+def is_bmf(weight_class: str | None) -> bool:
+    """A BMF title bout: a title in name, and no weight class in the name."""
+    return "bmf" in (weight_class or "").casefold()
+
+
+def is_belt_fight(title_fight: bool, weight_class: str | None) -> bool:
+    """Whether a fight was for a division's belt, interim included.
+
+    Wider than :func:`is_lineal_title`, which is about who holds the belt and
+    so leaves out interim titles. This asks whether a fighter was fighting for
+    one at all, which an interim title is. The BMF belt is a title in name
+    only, and a tournament final is not a title."""
+    return bool(title_fight) and not _NOT_A_BELT.search(weight_class or "")
+
+
+def bmf_division(*divisions: str | None) -> str | None:
+    """Where a BMF fight counts: the heavier of the two fighters' divisions.
+
+    The belt has no weight class, so the fight would otherwise count nowhere --
+    Oliveira's loss to Lopes in December 2026 left his lightweight record and
+    his lightweight clock standing at the fight before. The heavier, because
+    it is the smaller man who moves up for it: Lopes came up from featherweight,
+    Holloway did the same for Gaethje."""
+    known = [d for d in divisions if d in _WEIGHT_ORDER]
+    return max(known, key=_WEIGHT_ORDER.index) if known else None
 
 
 def is_lineal_title(title_fight: bool, weight_class: str) -> bool:
@@ -924,6 +989,12 @@ def build_history(
         else:
             result_a = result_b = fight.outcome
 
+        # Both ratings are read before either moves, so each fighter is rated
+        # against the opponent as they stood walking in. A BMF fight is given
+        # the division it was fought at, which the weight class does not name.
+        division = division_name(str(fight.weight_class))
+        if division is None and is_bmf(str(fight.weight_class)):
+            division = bmf_division(ledger_a.division, ledger_b.division)
         common = {
             "on": on,
             "method_class": fight.method_class,
@@ -931,12 +1002,10 @@ def build_history(
             "scheduled_rounds": int(fight.scheduled_rounds),
             "total_seconds": fight.total_seconds,
             "weight_class": str(fight.weight_class),
+            "division": division,
             "method_detail": str(fight.method_detail),
             "technique": technique,
         }
-        # Both ratings are read before either moves, so each fighter is rated
-        # against the opponent as they stood walking in.
-        division = division_name(str(fight.weight_class))
         elo_a, elo_b = ledger_a.elo, ledger_b.elo
         div_a, div_b = ledger_a.elo_in(division), ledger_b.elo_in(division)
         finish_a, finish_b = ledger_a.finish_elo, ledger_b.finish_elo
@@ -977,7 +1046,13 @@ def build_history(
         # it outright however long ago that was. Aspinall vs Gane was a no contest
         # and Aspinall then vacated, which left the heavyweight belt sitting with
         # Jon Jones from two years earlier.
-        if fight.winner in ("a", "b") and division and bool(fight.title_fight):
+        # Not the BMF belt, which is a title in name only and now has a division.
+        if (
+            fight.winner in ("a", "b")
+            and division
+            and bool(fight.title_fight)
+            and not is_bmf(str(fight.weight_class))
+        ):
             champ = key_a if fight.winner == "a" else key_b
             winner = ledger_a if fight.winner == "a" else ledger_b
             if division not in winner.belts_held:
@@ -1012,9 +1087,18 @@ def build_history(
         history.ledgers[key].home_division = counts.most_common(1)[0][0]
     for key, value in strength.fit(decided).items():
         history.ledgers[key].strength = value
-    for division, bouts in decided_by_division.items():
-        for key, value in strength.fit(bouts).items():
+    fitted = {division: strength.fit(bouts) for division, bouts in decided_by_division.items()}
+    for division, ratings in fitted.items():
+        for key, value in ratings.items():
             history.ledgers[key].division_strength[division] = value
+    for division, ratings in strength.carried_over(fitted, decided_by_division, division_fights).items():
+        for key, value in ratings.items():
+            ledger = history.ledgers[key]
+            if value != ledger.division_strength.get(division):
+                ledger.division_rating[division] = value
+    for key, ledger in history.ledgers.items():
+        info = dataset.fighters.get(key)
+        ledger.born = info.dob if info is not None else None
     history.champions = dict(champion)
     for division, key in champion.items():
         history.ledgers[key].champion_of = division

@@ -56,7 +56,10 @@ have done.
 - **Ratings.** A board per division and a pound-for-pound board. Everyone starts level and
   a win moves it by how good the fighter beaten was. A rating fades once a fighter has
   been out over a year, every fighter gets a place of their own, and two on the same
-  number go to whoever showed it most recently. The model walks its own copy of this
+  number go to whoever showed it most recently. A fighter who changes division is on
+  both boards and carries part of their rating into the new one, and anyone 35 or older
+  who lost two of their last four, not all of them for a belt, is left off as past
+  their prime. The model walks its own copy of this
   rating at a different learning rate; the boards are not what it trains on.
 - **Discord scheduled events.** Every upcoming card mirrored into your server's events,
   and ended as soon as the card's last result is in rather than hours later. A card with

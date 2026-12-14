@@ -1224,19 +1224,21 @@ def two_division(name: str, *, here: tuple[str, float, int], there: tuple[str, f
     return ledger
 
 
-def test_a_visitor_is_not_ranked_on_a_division_he_barely_fought_in():
-    """Conor McGregor made the welterweight top fifteen on a 2-2 record there,
-    carrying a featherweight run from 2013. Max Holloway made second on one
-    welterweight fight. A divisional board answers who is best in that
-    division, and the answer cannot be a number earned two divisions down."""
+def test_a_fighter_who_moves_is_ranked_in_the_new_division_on_his_carried_rating():
+    """Lopes beat Oliveira at lightweight in his first fight there and was not
+    on the lightweight board at all. He is now, on the rating the fit carried
+    over from featherweight -- not on his featherweight number, which is
+    earned somewhere else."""
     visitor = two_division(
         "Visitor", here=("Welterweight", 1002, 1), there=("Featherweight", 1200, 20)
     )
+    visitor.division_rating["Welterweight"] = 1120
     local = rated("Local", 1090, fights=14, division="Welterweight")
 
     board = rank_division({"v": visitor, "l": local}, "Welterweight", on=TODAY)
 
-    assert [entry.name for entry in board] == ["Local"]
+    assert [entry.name for entry in board] == ["Visitor", "Local"]
+    assert board[0].rating == 1120, "the carried rating, not the featherweight one"
 
 
 def test_the_same_fighter_is_ranked_where_he_did_fight():
