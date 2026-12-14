@@ -98,8 +98,9 @@ CARRY_WEIGHT = 1.0
 # a decision fighter gives a little back, and the board is no less right.
 # Weighting early finishes more did not help either and is not done.
 #
-# Current boards only. The all-time boards ask what a career did, and keep the
-# fit that counts every win the same.
+# Every board: the current ones, pound for pound, and the all-time ones, where
+# it reshuffled neighbours and moved scores a point or two (December 2026: Usman
+# passed St-Pierre at welterweight, 63 to 62, and Anderson Silva Adesanya).
 FINISH_WEIGHT = 1.3
 
 # The fit is iterative; these are where it stops.

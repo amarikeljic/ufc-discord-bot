@@ -225,7 +225,7 @@ def pound_for_pound_on(ledger: Ledger, on: date) -> int:
     Each division counts by how far the fighter's rating there sits above the
     middle, faded for how long he has been away from it.
     The rating is the current boards' own -- finishes counted for more -- as he
-    earned it in that division alone (Ledger.division_earned), without the
+    earned it in that division alone (Ledger.division_strength), without the
     carry-over a newcomer gets. With it a man who moved was counted twice, his
     carried rating in the new division being mostly his old one again: Lopes
     went first and Michael Page sixth.
@@ -253,7 +253,7 @@ def pound_for_pound_on(ledger: Ledger, on: date) -> int:
     margins = sorted(
         (
             (max(0.0, _faded(rating, ledger.last_fight_in(division), on) - ELO_START), division)
-            for division, rating in ledger.division_earned.items()
+            for division, rating in ledger.division_strength.items()
         ),
         reverse=True,
     )

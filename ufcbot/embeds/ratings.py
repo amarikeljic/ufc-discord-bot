@@ -134,12 +134,12 @@ def rankings_embed(
             "About these ratings",
             _paragraphs(
                 "The bot's own rating, not the UFC's ranking. A win moves it by how good "
-                "the fighter beaten was, and a belt adds nothing by itself, so a champion "
-                "can sit below a contender.\n\n"
+                "the fighter beaten was, and a win by finish counts more than a decision. "
+                "A belt adds nothing by itself, so a champion can sit below a "
+                "contender.\n\n"
                 "🏆 current champion · 🎖️ former champion\n\n"
                 "**Current:** two or more UFC fights, and a fight in the division in the "
-                "last eighteen months. A win by finish counts 1.3 times a decision. A "
-                "fighter who changes division is on both boards and carries part of "
+                "last eighteen months. A fighter who changes division is on both boards and carries part of "
                 "their rating into the new one. A rating fades after a "
                 "year out. Left off: anyone who lost three of their last four, or two of "
                 "four at 35 or older, unless every loss was for a belt. Champions always "

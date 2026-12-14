@@ -312,11 +312,6 @@ class Ledger:
     a finish counting for more than a decision (strength.FINISH_WEIGHT) and a
     newcomer to a division carrying part of his rating from the ones he came
     from (strength.carried_over). Read it through :meth:`rating_in`."""
-    division_earned: dict[str, float] = field(default_factory=dict)
-    """What pound for pound adds up: the current boards' fit, finishes weighted,
-    without the carry-over. What a fighter earned in each division on that
-    division's fights alone, so a man who moved is not counted twice -- his
-    carried rating in the new division is mostly his old one again."""
     born: date | None = None
     """Date of birth, from the tale of the tape, for the boards' past-prime rule."""
     last_four: tuple[tuple[str, bool], ...] = ()
@@ -938,6 +933,7 @@ def build_history(
     # (winner, loser) for every decided fight, which is all the strength fit
     # needs: it has no notion of when a fight happened.
     decided: list[tuple[str, str]] = []
+    decided_weights: list[float] = []
     # And the same split by division, because a board ranks on what a man did
     # in the division it is about.
     decided_by_division: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -1075,12 +1071,12 @@ def build_history(
 
         if fight.winner in ("a", "b"):
             pair = (key_a, key_b) if fight.winner == "a" else (key_b, key_a)
+            weight = strength.FINISH_WEIGHT if fight.method_class in ("ko", "sub") else 1.0
             decided.append(pair)
+            decided_weights.append(weight)
             if division:
                 decided_by_division[division].append(pair)
-                weights_by_division[division].append(
-                    strength.FINISH_WEIGHT if fight.method_class in ("ko", "sub") else 1.0
-                )
+                weights_by_division[division].append(weight)
 
         met = history.meetings.setdefault(pair_key(key_a, key_b), Meeting())
         met.fights += 1
@@ -1094,21 +1090,19 @@ def build_history(
 
     for key, counts in division_fights.items():
         history.ledgers[key].home_division = counts.most_common(1)[0][0]
-    for key, value in strength.fit(decided).items():
+    # Every fit counts a finish for more; see strength.FINISH_WEIGHT.
+    for key, value in strength.fit(decided, weights=decided_weights).items():
         history.ledgers[key].strength = value
-    # Two fits per division. The all-time boards count every win the same; the
-    # current ones count a finish for more and carry a newcomer's rating in
-    # from the divisions he came from.
-    for division, bouts in decided_by_division.items():
-        for key, value in strength.fit(bouts).items():
-            history.ledgers[key].division_strength[division] = value
+    # Two fits per division: what each fighter did on the division's own fights,
+    # which the all-time boards and pound for pound read, and the current
+    # boards' refit that carries a newcomer's rating in from where he came from.
     current = {
         division: strength.fit(bouts, weights=weights_by_division[division])
         for division, bouts in decided_by_division.items()
     }
     for division, ratings in current.items():
         for key, value in ratings.items():
-            history.ledgers[key].division_earned[division] = value
+            history.ledgers[key].division_strength[division] = value
     carried = strength.carried_over(current, decided_by_division, division_fights, weights_by_division)
     for division, ratings in carried.items():
         for key, value in ratings.items():

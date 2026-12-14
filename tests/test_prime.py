@@ -229,8 +229,8 @@ def test_weights_are_rescaled_so_the_average_fight_counts_once():
     assert strength.fit(bouts, weights=[2.0] * 4) == pytest.approx(strength.fit(bouts))
 
 
-def test_the_all_time_fit_counts_every_win_the_same(tmp_path, monkeypatch):
-    """The finish weighting is the current boards' alone."""
+def test_the_all_time_fit_counts_a_finish_for_more_too(tmp_path, monkeypatch):
+    """The finish weighting is on every board, career-wide fit included."""
     cards = [
         ("UFC 1", "January 01, 2025", [
             ("Alpha One", "Charlie Three", "W/L", "Lightweight Bout", "KO/TKO", 1, "1:00", 3, (0, 0, 0)),
@@ -247,7 +247,8 @@ def test_the_all_time_fit_counts_every_win_the_same(tmp_path, monkeypatch):
     ledgers = build_history(ds.load(tmp_path), keep_snapshots=False).ledgers
     finisher, decider = ledgers["alpha one"], ledgers["bravo two"]
 
-    assert finisher.strength_in("Lightweight") == pytest.approx(decider.strength_in("Lightweight"))
+    assert finisher.strength_in("Lightweight") > decider.strength_in("Lightweight")
+    assert finisher.strength > decider.strength
     assert finisher.rating_in("Lightweight") > decider.rating_in("Lightweight")
 
 

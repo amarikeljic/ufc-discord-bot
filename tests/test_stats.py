@@ -88,7 +88,6 @@ def rated(
         ledger.division_elo[division] = elo
         # What the boards rank on, and what pound for pound adds up.
         ledger.division_strength[division] = elo
-        ledger.division_earned[division] = elo
         ledger.fights_by_division[division] = fights
         ledger.last_fight_by_division[division] = ledger.last_fight
     if defences:
@@ -1221,7 +1220,6 @@ def two_division(name: str, *, here: tuple[str, float, int], there: tuple[str, f
         ledger.division_elo[division] = elo
         # What the boards rank on, and what pound for pound adds up.
         ledger.division_strength[division] = elo
-        ledger.division_earned[division] = elo
         ledger.fights_by_division[division] = fights
         ledger.last_fight_by_division[division] = ledger.last_fight
         ledger.fights += fights
@@ -1277,7 +1275,6 @@ def test_a_division_fades_from_the_last_fight_held_in_it():
         ledger.division_elo[division] = elo
         # What the boards rank on, and what pound for pound adds up.
         ledger.division_strength[division] = elo
-        ledger.division_earned[division] = elo
         ledger.fights_by_division[division] = fights
         ledger.last_fight_by_division[division] = TODAY - timedelta(days=ago)
 

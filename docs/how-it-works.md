@@ -558,13 +558,16 @@ to first, over the champion who had just beaten him. Nobody with six fights in a
 moves. The all-time boards keep the fit without the carry-over, because they ask what a
 fighter did in that division alone.
 
-**A finish counts 1.3 times a decision** on the current boards, KO and submission alike,
+**A finish counts 1.3 times a decision** on every board, KO and submission alike,
 with the weights scaled so the average fight in a division still counts once: a finisher
 gains a little and a decision fighter gives a little back. It is a matter of taste rather
 than accuracy. On 7,515 held-out fights, weighting finishes outright made the ratings
 slightly worse at predicting who wins, and the rescaled version came out even with
 counting every win the same. Weighting early finishes more did not help either, so the
-round does not matter. The all-time boards count every win the same.
+round does not matter. The all-time boards used to count every win the same; weighting
+them too moved scores a point or two and reshuffled neighbours, mostly toward finishers:
+Anderson Silva passed Adesanya at middleweight, Holloway passed Evloev at featherweight,
+and Usman passed St-Pierre at welterweight, 63 to 62.
 
 A BMF title fight has no weight class in its name, so it used to count in no division at
 all: Oliveira's loss to Lopes left his lightweight record standing at the fight before.
