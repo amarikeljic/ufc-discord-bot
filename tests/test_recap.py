@@ -119,7 +119,8 @@ def test_the_recap_lists_every_result_main_event_first_with_how_it_ended():
     assert "**Jon Jones** def. Stipe Miocic" in lines[1].replace(" ", " ") and "R3 4:29" in lines[1].replace(" ", " ")
     assert lines[2].endswith("⚡"), "the underdog's win is marked"
     assert lines[3] == "__Prelims__" and lines[4].startswith("Draw:")
-    assert embed.footer.text == "⚡ won as the underdog"
+    assert lines[-2:] == ["", "⚡ won as the underdog"], "the key sits under the results"
+    assert embed.footer.text is None
 
 
 def test_the_recap_scores_the_model_names_the_upset_and_the_pickem_leaders():
@@ -138,6 +139,7 @@ def test_a_card_with_no_picks_and_no_upsets_still_recaps_its_results():
     embed = card_recap_embed(night(), [], [])
     assert [field.name for field in embed.fields] == []
     assert embed.description.count(" def. ") == 2
+    assert "underdog" not in embed.description, "no key without an upset"
 
 
 class Espn:
@@ -226,7 +228,7 @@ async def test_the_recap_replaces_the_cards_live_header_once(storage):
     assert await recaps.post(Guild(live), settings, event) is False
     (message_id, embed), = live.edits
     assert message_id == 777, "a thread opened from a message shares its id"
-    assert embed.title == "📋 UFC 333: recap" and embed.description.endswith("is in the thread below.")
+    assert embed.title == "📋 UFC 333: recap" and "thread below" not in embed.description
     assert live.sent == [], "the header is the recap; nothing new is posted"
 
 

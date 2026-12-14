@@ -25,3 +25,4 @@ models/
 
 # pytest
 .pytest_cache/
+.env.bak

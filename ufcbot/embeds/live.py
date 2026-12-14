@@ -124,15 +124,12 @@ def _tape_table(a: Fighter, b: Fighter, careers: dict[str, FighterCareer], odds:
     return code_table(a.display_name, b.display_name, rows) if rows else None
 
 
-THREAD_NOTE = "🧵 Every walkout, round and result is in the thread below."
-
-
 def live_thread_embed(event: Event, status: tuple[str, ...] = (), *, over: bool = False) -> discord.Embed:
     """The header a card's live thread hangs off: posted as coverage starts,
     then edited to say where the card is (see ``features.live.card_status``)."""
     title = f"🏁 {event.name}" if over else f"🔴 {event.name} is live"
     embed = discord.Embed(title=truncate(title, 256), colour=LIVE_GOLD)
-    embed.description = "\n".join([*status, "", THREAD_NOTE] if status else [THREAD_NOTE])
+    embed.description = "\n".join(status) or None
     return stamp(embed)
 
 

@@ -98,7 +98,7 @@ class CardRecaps:
         if not thread_id:
             return False
         try:
-            await live.get_partial_message(thread_id).edit(embed=card_recap_embed(card, records, picks, thread=True))
+            await live.get_partial_message(thread_id).edit(embed=card_recap_embed(card, records, picks))
         except discord.NotFound:
             return False  # someone deleted the header; the recap is posted instead
         return True
